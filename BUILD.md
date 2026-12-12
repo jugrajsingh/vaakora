@@ -112,7 +112,7 @@ These are the steps the `build` job of `.github/workflows/macos.yml` runs. That 
 The runner has `CI=true` set, which makes `tauri build` skip the Finder styling of the `.dmg`. On your own Mac, without it, the `.dmg` step may ask for Automation permission. Set `CI=true` to skip the styling.
 
 ```bash
-export MACOSX_DEPLOYMENT_TARGET=11.0
+export MACOSX_DEPLOYMENT_TARGET=13.4
 export CMAKE_POLICY_VERSION_MINIMUM=3.5
 
 bun install --frozen-lockfile

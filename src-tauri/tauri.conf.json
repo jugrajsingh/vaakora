@@ -48,7 +48,7 @@
         "Resources/notices": "tts-bin/notices"
       },
       "hardenedRuntime": true,
-      "minimumSystemVersion": "11.0",
+      "minimumSystemVersion": "13.4",
       "signingIdentity": "-",
       "entitlements": "Entitlements.plist"
     },

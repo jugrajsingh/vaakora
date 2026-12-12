@@ -67,7 +67,7 @@ jobs:
     # A job cancelled by this timeout saves no cache.
     timeout-minutes: 120
     env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      MACOSX_DEPLOYMENT_TARGET: "13.4"
       # The cmake that macOS runners ship rejects the older policy versions some vendored CMake projects ask for.
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
       BUNDLE: target/aarch64-apple-darwin/release/bundle

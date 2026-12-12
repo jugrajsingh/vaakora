@@ -26,7 +26,7 @@ fn main() {
 
     // CPAL (handy-recorder's and rodio's) links two CoreAudio functions that
     // only exist on macOS 14.2+. Weak-link the framework so Handy still
-    // launches on older macOS (minimumSystemVersion is 11.0).
+    // launches on older macOS (minimumSystemVersion is 13.4).
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,CoreAudio");
         link_clang_rt_osx();
@@ -106,7 +106,7 @@ fn emit_brand_env() -> Brand {
 /// Link clang's compiler runtime, which provides `__isPlatformVersionAtLeast`.
 ///
 /// ggml-metal guards newer Metal APIs with `@available`. When the deployment
-/// target is older than the SDK (CI builds for macOS 11.0), clang lowers those
+/// target is older than the SDK (CI builds for macOS 13.4), clang lowers those
 /// checks to calls into `libclang_rt.osx.a`, which rustc does not link
 /// (`-nodefaultlibs`). ort-sys used to add it for its own static ONNX Runtime;
 /// without ORT, Handy has to. Local builds targeting the host macOS fold the
@@ -544,7 +544,10 @@ fn build_apple_intelligence_bridge() {
         .expect("Unable to determine Swift toolchain lib directory");
     let sdk_swift_lib = Path::new(&sdk_path).join("usr/lib/swift");
 
-    // Use macOS 11.0 as deployment target for compatibility
+    // The bridge object targets macOS 11.0, rustc's own floor for this
+    // architecture, although the app's minimum is 13.4: an object built for an
+    // older macOS links cleanly whatever MACOSX_DEPLOYMENT_TARGET a build sets,
+    // and a newer one draws a linker warning when the variable is unset.
     // The @available(macOS 26.0, *) checks in Swift handle runtime availability
     // Weak linking for FoundationModels is handled via cargo:rustc-link-arg below
     let status = Command::new(&swiftc_path)

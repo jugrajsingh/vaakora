@@ -30,7 +30,7 @@ for tool in git cmake otool lipo; do
 done
 
 # cmake and the compilers it runs both read this, so every object shares one floor.
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.4}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="${RUNNER_TEMP:-$(dirname "$HERE")/.work}"

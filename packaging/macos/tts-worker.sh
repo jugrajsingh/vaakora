@@ -37,7 +37,7 @@ elif [[ -z "${ORT_LIB_PATH:-}" ]]; then
   exit 1
 fi
 # cargo, cc and the linker all read this, so the worker and the libraries built for it share one floor.
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.4}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
