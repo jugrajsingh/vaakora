@@ -1,12 +1,16 @@
 #!/bin/sh
-# Vaakora one-line installer for Linux x86_64.
+# Vaakora one-line installer for Linux x86_64 and macOS.
 #
 #   curl -fsSL https://vaakora.jugraj.dev/install.sh | sh
 #   wget -qO- https://vaakora.jugraj.dev/install.sh | sh
 #
-# Installs or upgrades Vaakora with the system package manager (dnf, apt or
-# pacman); every other distribution gets the AppImage in ~/.local/bin.
+# Linux: installs or upgrades Vaakora with the system package manager (dnf, apt
+# or pacman); every other distribution gets the AppImage in ~/.local/bin.
 # Pass --appimage (sh -s -- --appimage when piped) to force the AppImage.
+#
+# macOS: downloads the disk image for the Mac's processor (Apple Silicon or
+# Intel), installs or replaces /Applications/Vaakora.app and links the vaakora
+# command into ~/.local/bin.
 #
 # Environment:
 #   VAAKORA_VERSION      install this release (0.4.0 or v0.4.0) instead of the latest
@@ -16,6 +20,8 @@
 #                        (test hook, not for users)
 #   VAAKORA_OSTREE_BOOTED  file whose existence marks an image-based system;
 #                        defaults to /run/ostree-booted (test hook, not for users)
+#   VAAKORA_APPLICATIONS  folder that gets Vaakora.app on macOS; defaults to
+#                        /Applications (test hook, not for users)
 #
 # Every statement lives inside main, and main is called on the last line, so a
 # download that stops part-way is a syntax error and does nothing.
@@ -24,6 +30,8 @@ set -eu
 main() {
   repo_url="https://github.com/jugrajsingh/vaakora"
   tmp=""
+  mounted=""
+  sudo_cmd=""
 
   say() { printf '%s\n' "$*"; }
   warn() { printf 'vaakora: warning: %s\n' "$*" >&2; }
@@ -35,6 +43,10 @@ main() {
   # A terminal can be opened: with curl | sh stdin is the script, so prompts use /dev/tty.
   have_tty() { (: </dev/tty) 2>/dev/null; }
   cleanup() {
+    # The macOS disk image, on every exit after it was mounted.
+    if [ -n "$mounted" ]; then
+      hdiutil detach "$mounted" >/dev/null 2>&1 || warn "could not unmount $mounted"
+    fi
     if [ -n "$tmp" ]; then
       rm -rf "$tmp"
     fi
@@ -48,6 +60,20 @@ main() {
       curl -fsSL "$1" -o "$2"
     else
       wget -qO "$2" "$1"
+    fi
+  }
+  # sha256_check <checksum file>: macOS ships shasum, Linux sha256sum.
+  sha256_check() {
+    if [ "$kind" = dmg ]; then
+      shasum -a 256 -c "$1"
+    else
+      sha256sum -c "$1"
+    fi
+  }
+  # Without a terminal sudo cannot ask for a password, so fail before downloading anything.
+  check_sudo() {
+    if ! have_tty && ! sudo -n true 2>/dev/null; then
+      die "sudo needs a password and there is no terminal to ask for it; run the install command in a terminal, or run it as root"
     fi
   }
   # run_pm <non-interactive flag> <command and arguments>: print the command,
@@ -72,6 +98,128 @@ main() {
       "$@" </dev/null
     fi
   }
+  # in_apps <command and arguments>: run it, through sudo (printing the
+  # command first) when the macOS applications folder is not writable.
+  in_apps() {
+    if [ -n "$sudo_cmd" ]; then
+      set -- sudo "$@"
+      say "Running: $*"
+    fi
+    "$@"
+  }
+
+  # Linux: x86_64, glibc, the package kind and whether it needs sudo.
+  plan_linux() {
+    arch=$(uname -m) || die "cannot run uname"
+    case $arch in
+      x86_64 | amd64) ;;
+      *) die "only x86_64 is supported, found $arch. See $repo_url#install" ;;
+    esac
+
+    # glibc 2.35 or newer.
+    glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+    if [ -z "$glibc" ]; then
+      glibc=$(ldd --version 2>&1 | head -n 1 | sed -n 's/.* \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')
+    fi
+    [ -n "$glibc" ] || die "could not detect glibc, and Vaakora needs glibc 2.35 or newer"
+    glibc_major=${glibc%%.*}
+    glibc_minor=${glibc#*.}
+    if [ "$glibc_major" -lt 2 ] || { [ "$glibc_major" -eq 2 ] && [ "$glibc_minor" -lt 35 ]; }; then
+      die "glibc $glibc is too old: Vaakora needs glibc 2.35 or newer"
+    fi
+
+    # Package kind from os-release: ID first, then each word of ID_LIKE.
+    os_release=${VAAKORA_OS_RELEASE:-/etc/os-release}
+    os_id=""
+    os_like=""
+    if [ -r "$os_release" ]; then
+      os_id=$(sed -n 's/^ID=//p' "$os_release" | head -n 1 | tr -d "\"'" | tr '[:upper:]' '[:lower:]')
+      os_like=$(sed -n 's/^ID_LIKE=//p' "$os_release" | head -n 1 | tr -d "\"'" | tr '[:upper:]' '[:lower:]')
+    fi
+    # Image-based systems (Fedora Atomic, Bazzite, Bluefin, SteamOS) have a read-only root.
+    if [ -e "${VAAKORA_OSTREE_BOOTED:-/run/ostree-booted}" ] || [ "$os_id" = steamos ]; then
+      if [ "$force_appimage" = 0 ]; then
+        say "This system has a read-only root, so Vaakora is installed as an AppImage."
+      fi
+      force_appimage=1
+    fi
+    kind=appimage
+    if [ "$force_appimage" = 0 ]; then
+      for word in $os_id $os_like; do
+        case $word in
+          fedora | rhel | centos)
+            if have dnf; then kind=rpm; fi
+            break
+            ;;
+          debian | ubuntu)
+            if have apt; then kind=deb; fi
+            break
+            ;;
+          arch)
+            if have pacman; then kind=arch; fi
+            break
+            ;;
+        esac
+      done
+    fi
+
+    # Privilege: system packages need root or sudo.
+    uid=$(id -u) || die "cannot run id"
+    if [ "$kind" != appimage ] && [ "$uid" != 0 ]; then
+      have sudo || die "needs sudo (or a root shell) to install a system package; install sudo, or add --appimage to install into ~/.local/bin"
+      sudo_cmd=sudo
+      check_sudo
+    fi
+  }
+
+  # macOS: the disk image for this Mac's processor, and whether the copy needs sudo.
+  plan_macos() {
+    [ "$force_appimage" = 0 ] || die "--appimage is for Linux: on macOS, run the installer without it"
+    [ -n "${HOME:-}" ] || die "HOME is not set"
+    kind=dmg
+    # Ask the hardware, not the shell: uname says x86_64 in a Rosetta shell on
+    # Apple Silicon. An Intel Mac has no such key, so sysctl fails there.
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
+      mac_arch=aarch64
+    else
+      mac_arch=x64
+    fi
+    apps_dir=${VAAKORA_APPLICATIONS:-/Applications}
+    if [ ! -w "$apps_dir" ]; then
+      have sudo || die "needs sudo (or a root shell) to copy Vaakora.app into $apps_dir"
+      sudo_cmd=sudo
+      check_sudo
+    fi
+  }
+
+  # macOS: copy Vaakora.app out of the verified disk image and link the command line.
+  install_macos() {
+    app="$apps_dir/Vaakora.app"
+    staged="$apps_dir/.Vaakora.app.new"
+    mkdir "$tmp/mount" || die "cannot create $tmp/mount"
+    hdiutil attach -nobrowse -readonly -mountpoint "$tmp/mount" "$pkg" >/dev/null || die "could not open $file"
+    mounted="$tmp/mount"
+    # Copy beside the installed app, then swap: a failed copy leaves the old app as it was.
+    in_apps rm -rf "$staged" || die "cannot remove $staged"
+    if ! in_apps ditto "$mounted/Vaakora.app" "$staged"; then
+      in_apps rm -rf "$staged" || true
+      die "could not copy Vaakora.app into $apps_dir; nothing was changed"
+    fi
+    if ! { in_apps rm -rf "$app" && in_apps mv "$staged" "$app"; }; then
+      die "cannot replace $app"
+    fi
+
+    bin_dir="$HOME/.local/bin"
+    mkdir -p "$bin_dir" || die "cannot create $bin_dir"
+    ln -sf "$app/Contents/MacOS/vaakora" "$bin_dir/vaakora" || die "Vaakora.app is installed, but $bin_dir/vaakora could not be linked"
+    case ":${PATH:-}:" in
+      *":$bin_dir:"*) ;;
+      *) say "Note: ~/.local/bin is not on your PATH. Add it by putting this line in ~/.zshrc: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
+    esac
+    if pgrep -x vaakora >/dev/null 2>&1; then
+      say "Vaakora is running: quit it and start it again to use the new version."
+    fi
+  }
 
   force_appimage=0
   for arg in "$@"; do
@@ -83,71 +231,11 @@ main() {
 
   # Platform.
   os=$(uname -s) || die "cannot run uname"
-  arch=$(uname -m) || die "cannot run uname"
-  [ "$os" = Linux ] || die "$os is not supported yet: Windows and macOS builds are coming soon. See $repo_url#install"
-  case $arch in
-    x86_64 | amd64) ;;
-    *) die "only x86_64 is supported, found $arch. See $repo_url#install" ;;
+  case $os in
+    Linux) plan_linux ;;
+    Darwin) plan_macos ;;
+    *) die "$os is not supported: Vaakora installs on Linux and macOS. See $repo_url#install" ;;
   esac
-
-  # glibc 2.35 or newer.
-  glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
-  if [ -z "$glibc" ]; then
-    glibc=$(ldd --version 2>&1 | head -n 1 | sed -n 's/.* \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')
-  fi
-  [ -n "$glibc" ] || die "could not detect glibc, and Vaakora needs glibc 2.35 or newer"
-  glibc_major=${glibc%%.*}
-  glibc_minor=${glibc#*.}
-  if [ "$glibc_major" -lt 2 ] || { [ "$glibc_major" -eq 2 ] && [ "$glibc_minor" -lt 35 ]; }; then
-    die "glibc $glibc is too old: Vaakora needs glibc 2.35 or newer"
-  fi
-
-  # Package kind from os-release: ID first, then each word of ID_LIKE.
-  os_release=${VAAKORA_OS_RELEASE:-/etc/os-release}
-  os_id=""
-  os_like=""
-  if [ -r "$os_release" ]; then
-    os_id=$(sed -n 's/^ID=//p' "$os_release" | head -n 1 | tr -d "\"'" | tr '[:upper:]' '[:lower:]')
-    os_like=$(sed -n 's/^ID_LIKE=//p' "$os_release" | head -n 1 | tr -d "\"'" | tr '[:upper:]' '[:lower:]')
-  fi
-  # Image-based systems (Fedora Atomic, Bazzite, Bluefin, SteamOS) have a read-only root.
-  if [ -e "${VAAKORA_OSTREE_BOOTED:-/run/ostree-booted}" ] || [ "$os_id" = steamos ]; then
-    if [ "$force_appimage" = 0 ]; then
-      say "This system has a read-only root, so Vaakora is installed as an AppImage."
-    fi
-    force_appimage=1
-  fi
-  kind=appimage
-  if [ "$force_appimage" = 0 ]; then
-    for word in $os_id $os_like; do
-      case $word in
-        fedora | rhel | centos)
-          if have dnf; then kind=rpm; fi
-          break
-          ;;
-        debian | ubuntu)
-          if have apt; then kind=deb; fi
-          break
-          ;;
-        arch)
-          if have pacman; then kind=arch; fi
-          break
-          ;;
-      esac
-    done
-  fi
-
-  # Privilege: system packages need root or sudo.
-  sudo_cmd=""
-  uid=$(id -u) || die "cannot run id"
-  if [ "$kind" != appimage ] && [ "$uid" != 0 ]; then
-    have sudo || die "needs sudo (or a root shell) to install a system package; install sudo, or add --appimage to install into ~/.local/bin"
-    sudo_cmd=sudo
-    # Without a terminal sudo cannot ask for a password, so fail before downloading anything.
-    if ! have_tty && ! sudo -n true 2>/dev/null; then
-      die "sudo needs a password and there is no terminal to ask for it; run the install command in a terminal, or run it as root"
-    fi
-  fi
 
   # Downloader and checksum tool.
   if have curl; then
@@ -157,7 +245,11 @@ main() {
   else
     die "needs curl or wget"
   fi
-  have sha256sum || die "needs sha256sum"
+  if [ "$kind" = dmg ]; then
+    have shasum || die "needs shasum"
+  else
+    have sha256sum || die "needs sha256sum"
+  fi
 
   # Temporary directory, readable by apt's _apt user, removed on every exit.
   trap cleanup EXIT
@@ -182,9 +274,16 @@ main() {
     deb) pattern='_amd64\.deb$' ;;
     arch) pattern='-x86_64\.pkg\.tar\.zst$' ;;
     appimage) pattern='_amd64\.AppImage$' ;;
+    dmg) pattern="_$mac_arch\\.dmg\$" ;;
   esac
   entry=$(grep -E -e "$pattern" "$tmp/SHA256SUMS" || true)
-  [ -n "$entry" ] || die "SHA256SUMS lists no $kind package"
+  if [ -z "$entry" ]; then
+    if [ "$kind" = dmg ]; then
+      release=${VAAKORA_VERSION:-latest}
+      die "no macOS build in release ${release#v}"
+    fi
+    die "SHA256SUMS lists no $kind package"
+  fi
   [ "$(printf '%s\n' "$entry" | wc -l)" -eq 1 ] || die "SHA256SUMS lists more than one $kind package"
   sum=${entry%% *}
   file=$(printf '%s\n' "$entry" | sed 's/^[^ ]*  *\*\{0,1\}//')
@@ -195,14 +294,14 @@ main() {
   say "Downloading $file"
   fetch "$base/$file" "$tmp/$file" || die "could not download $base/$file"
   printf '%s  %s\n' "$sum" "$file" >"$tmp/$file.sha256"
-  if ! (cd "$tmp" && sha256sum -c "$file.sha256" >/dev/null 2>&1); then
+  if ! (cd "$tmp" && sha256_check "$file.sha256" >/dev/null 2>&1); then
     die "checksum mismatch for $file; refusing to install it"
   fi
   say "Checksum verified"
   chmod 644 "$tmp/$file"
   pkg="$tmp/$file"
 
-  if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+  if [ "$os" = Linux ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
     warn "no graphical session found. Vaakora is a desktop app, so you need a desktop login to start it. Installing anyway."
   fi
 
@@ -240,10 +339,19 @@ main() {
       remove="rm ~/.local/bin/vaakora"
       start="Start it by running: ~/.local/bin/vaakora"
       ;;
+    dmg)
+      install_macos
+      remove="${sudo_cmd:+sudo }rm -rf $app ~/.local/bin/vaakora"
+      start="Start it from Launchpad or Spotlight, or run: vaakora"
+      ;;
   esac
 
   say "To remove it later: $remove"
   say "Vaakora is installed. $start"
+  if [ "$kind" = dmg ]; then
+    say "Vaakora is not notarized, so macOS may refuse to open it the first time: open System Settings, Privacy & Security, and choose Open Anyway."
+    say "macOS asks for Accessibility (and may ask for Microphone) again after each update."
+  fi
 }
 
 main "$@"

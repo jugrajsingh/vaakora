@@ -5,6 +5,10 @@ could use for a side effect (curl, wget, sudo, dnf, apt, pacman, uname, getconf,
 id, ldconfig, ldd) is a small shell fake on a private PATH that appends its argv
 to a log; the rest of the PATH is a directory of symlinks to the host tools the
 script needs, so a real dnf, apt, curl or sudo on the host can never be reached.
+
+The macOS tests run on Linux the same way: uname says Darwin, the macOS tools
+(sysctl, shasum, hdiutil, ditto, pgrep) are fakes, and VAAKORA_APPLICATIONS
+moves /Applications into the test's scratch directory.
 """
 import fcntl
 import hashlib
@@ -108,6 +112,70 @@ FAKE_LDCONFIG = """#!/bin/sh
 echo "ldconfig $*" >> "$FAKE_LOG"
 echo "	libc.so.6 (libc6,x86-64) => /lib64/libc.so.6"
 [ -n "${FAKE_NO_FUSE:-}" ] || echo "	libfuse.so.2 (libc6,x86-64) => /lib64/libfuse.so.2"
+"""
+
+DMGS = {
+    "aarch64": "Vaakora_9.9.9_aarch64.dmg",
+    "x64": "Vaakora_9.9.9_x64.dmg",
+}
+# Prints 1 on Apple Silicon, also inside a Rosetta shell; an Intel Mac has no such key.
+FAKE_SYSCTL = """#!/bin/sh
+echo "sysctl $*" >> "$FAKE_LOG"
+if [ -z "${FAKE_ARM64:-}" ]; then
+  echo "sysctl: unknown oid 'hw.optional.arm64'" >&2
+  exit 1
+fi
+echo "$FAKE_ARM64"
+"""
+FAKE_SHASUM = """#!/bin/sh
+echo "shasum $*" >> "$FAKE_LOG"
+[ "$1" = -a ] && [ "$2" = 256 ] || exit 2
+shift 2
+exec "$FAKE_REAL_SHA256SUM" "$@"
+"""
+# attach puts a Vaakora.app holding the image's bytes at the mount point.
+FAKE_HDIUTIL = """#!/bin/sh
+echo "hdiutil $*" >> "$FAKE_LOG"
+[ "$1" = attach ] || exit 0
+shift
+mount=
+image=
+while [ $# -gt 0 ]; do
+  case $1 in
+    -mountpoint) mount=$2; shift 2 ;;
+    -*) shift ;;
+    *) image=$1; shift ;;
+  esac
+done
+mkdir -p "$mount/Vaakora.app/Contents/MacOS"
+cp "$image" "$mount/Vaakora.app/Contents/MacOS/vaakora"
+"""
+FAKE_DITTO = """#!/bin/sh
+echo "ditto $*" >> "$FAKE_LOG"
+if [ -n "${FAKE_DITTO_FAIL:-}" ]; then
+  mkdir -p "$2"
+  echo partial > "$2/partial"
+  exit 1
+fi
+cp -R "$1" "$2"
+"""
+FAKE_LN = """#!/bin/sh
+echo "ln $*" >> "$FAKE_LOG"
+exec "$FAKE_REAL_LN" "$@"
+"""
+FAKE_PGREP = """#!/bin/sh
+echo "pgrep $*" >> "$FAKE_LOG"
+[ -n "${FAKE_RUNNING:-}" ]
+"""
+# Root can write anywhere: the directories named in FAKE_SUDO_UNLOCK are writable while the command runs.
+FAKE_ROOT_SUDO = """#!/bin/sh
+echo "sudo $*" >> "$FAKE_LOG"
+[ "${1:-}" != -n ] || shift
+for dir in $FAKE_SUDO_UNLOCK; do chmod u+w "$dir"; done
+"$@"
+status=$?
+for dir in $FAKE_SUDO_UNLOCK; do chmod u-w "$dir"; done
+exit "$status"
 """
 
 
@@ -368,10 +436,10 @@ class OnelineInstallTests(unittest.TestCase):
         self.assertEqual(self.called("dnf"), [])
         self.assertEqual(self.called("sudo dnf"), [])
 
-    def test_refuses_non_linux_and_non_x86_64(self) -> None:
-        result = self.run_script(extra={"FAKE_UNAME_S": "Darwin"})
+    def test_refuses_other_systems_and_non_x86_64_linux(self) -> None:
+        result = self.run_script(extra={"FAKE_UNAME_S": "FreeBSD"})
         self.assertEqual(result.returncode, 1)
-        self.assertIn("coming soon", result.stderr)
+        self.assertIn("vaakora: FreeBSD is not supported", result.stderr)
         self.assertIn("https://github.com/jugrajsingh/vaakora#install", result.stderr)
         self.assertEqual(self.called("curl"), [])
         result = self.run_script(extra={"FAKE_UNAME_M": "aarch64"})
@@ -542,6 +610,247 @@ class OnelineInstallTests(unittest.TestCase):
         self.write_release()
         self.assertEqual(self.run_script(extra={"FAKE_PM_EXIT": "1"}).returncode, 1)
         self.assertEqual(list(self.tmp.iterdir()), [])
+
+    # macOS. Each test starts with darwin_setup and runs the script with run_darwin.
+
+    def darwin_setup(self, archs: tuple[str, ...] = ("aarch64", "x64")) -> None:
+        self.apps = self.scratch / "Applications"
+        self.app = self.apps / "Vaakora.app"
+        self.staged = self.apps / ".Vaakora.app.new"
+        self.link = self.home / ".local/bin/vaakora"
+        self.apps.mkdir()
+        # A Mac has no glibc to report and no sha256sum.
+        for name in ("getconf", "ldd"):
+            (self.bin / name).unlink()
+        (self.tools / "sha256sum").unlink()
+        for name, body in (
+            ("sysctl", FAKE_SYSCTL),
+            ("shasum", FAKE_SHASUM),
+            ("hdiutil", FAKE_HDIUTIL),
+            ("ditto", FAKE_DITTO),
+            ("ln", FAKE_LN),
+            ("pgrep", FAKE_PGREP),
+        ):
+            self.fake(name, body)
+        sums = self.release / "SHA256SUMS"
+        lines = [sums.read_text()]
+        for arch in archs:
+            data = f"fixture {DMGS[arch]}\n".encode()
+            (self.release / DMGS[arch]).write_bytes(data)
+            lines.append(f"{hashlib.sha256(data).hexdigest()}  {DMGS[arch]}\n")
+        sums.write_text("".join(lines))
+
+    def run_darwin(self, *args: str, extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        env = {
+            "FAKE_UNAME_S": "Darwin",
+            "FAKE_UNAME_M": "arm64",
+            "FAKE_ARM64": "1",
+            "FAKE_REAL_LN": shutil.which("ln") or "",
+            "FAKE_REAL_SHA256SUM": shutil.which("sha256sum") or "",
+            "VAAKORA_APPLICATIONS": str(self.apps),
+            **(extra or {}),
+        }
+        return self.run_script(*args, extra=env, drop=("WAYLAND_DISPLAY",))
+
+    def old_app(self) -> None:
+        (self.app / "Contents/MacOS").mkdir(parents=True)
+        (self.app / "Contents/MacOS/vaakora").write_text("old version\n")
+
+    def lock(self, *paths: Path) -> str:
+        for path in paths:
+            path.chmod(0o555)
+            self.addCleanup(path.chmod, 0o755)
+        return " ".join(str(path) for path in paths)
+
+    def assert_app(self, result: subprocess.CompletedProcess[str], arch: str) -> None:
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.downloads(), [f"{LATEST}/SHA256SUMS", f"{LATEST}/{DMGS[arch]}"])
+        self.assertTrue((self.app / "Contents/MacOS/vaakora").is_file(), sorted(self.app.rglob("*")))
+        self.assertEqual((self.app / "Contents/MacOS/vaakora").read_text(), f"fixture {DMGS[arch]}\n")
+        self.assertFalse(self.staged.exists())
+
+    def test_darwin_arm_installs_the_aarch64_dmg(self) -> None:
+        self.darwin_setup()
+        self.old_app()
+        result = self.run_darwin()
+        self.assert_app(result, "aarch64")
+        self.assertEqual(self.called("sysctl"), ["sysctl -n hw.optional.arm64"])
+        self.assertEqual(len(self.called("shasum -a 256 -c")), 1, self.calls())
+        attach, detach = self.called("hdiutil")
+        self.assertRegex(
+            attach,
+            rf"^hdiutil attach -nobrowse -readonly -mountpoint {self.tmp}/vaakora\.\w+/mount \S+/{DMGS['aarch64']}$",
+        )
+        mount = attach.split()[5]
+        self.assertEqual(detach, f"hdiutil detach {mount}")
+        self.assertEqual(self.called("ditto"), [f"ditto {mount}/Vaakora.app {self.staged}"])
+        order = [line.split()[0] for line in self.calls() if line.split()[0] in ("hdiutil", "ditto")]
+        self.assertEqual(order, ["hdiutil", "ditto", "hdiutil"])
+        self.assertEqual(self.called("sudo"), [])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        # No Linux talk on a Mac: no glibc refusal, no display warning.
+        self.assertEqual(result.stderr, "")
+        # The note about the unsigned app closes the output.
+        closing = result.stdout.splitlines()[-3:]
+        self.assertTrue(closing[0].startswith("Vaakora is installed"), result.stdout)
+        self.assertIn("not notarized", closing[1])
+        self.assertIn("System Settings, Privacy & Security", closing[1])
+        self.assertIn("Open Anyway", closing[1])
+        self.assertIn("Accessibility", closing[2])
+        self.assertIn("Microphone", closing[2])
+        self.assertIn("after each update", closing[2])
+        self.assertNotIn("quit", result.stdout.lower())
+
+    def test_darwin_rosetta_shell_still_picks_aarch64(self) -> None:
+        self.darwin_setup()
+        self.assert_app(self.run_darwin(extra={"FAKE_UNAME_M": "x86_64", "FAKE_ARM64": "1"}), "aarch64")
+
+    def test_darwin_intel_installs_the_x64_dmg(self) -> None:
+        self.darwin_setup()
+        self.assert_app(self.run_darwin(extra={"FAKE_UNAME_M": "x86_64", "FAKE_ARM64": ""}), "x64")
+        self.reset()
+        self.assert_app(self.run_darwin(extra={"FAKE_UNAME_M": "x86_64", "FAKE_ARM64": "0"}), "x64")
+
+    def test_darwin_version_pins_release(self) -> None:
+        self.darwin_setup()
+        result = self.run_darwin(extra={"VAAKORA_VERSION": "v9.9.9"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.downloads(), [f"{PINNED}/SHA256SUMS", f"{PINNED}/{DMGS['aarch64']}"])
+
+    def test_darwin_checksum_mismatch_installs_nothing(self) -> None:
+        self.darwin_setup()
+        self.old_app()
+        (self.release / DMGS["aarch64"]).write_text("tampered\n")
+        result = self.run_darwin()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("vaakora: checksum mismatch", result.stderr)
+        for tool in ("hdiutil", "ditto", "ln", "sudo"):
+            self.assertEqual(self.called(tool), [], tool)
+        self.assertEqual((self.app / "Contents/MacOS/vaakora").read_text(), "old version\n")
+        self.assertFalse(self.link.is_symlink())
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_darwin_release_without_macos_files_fails_cleanly(self) -> None:
+        self.darwin_setup(archs=())
+        result = self.run_darwin(extra={"VAAKORA_VERSION": "9.9.9"})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "vaakora: no macOS build in release 9.9.9\n")
+        self.assertEqual(self.downloads(), [f"{PINNED}/SHA256SUMS"])
+        self.assertEqual(self.called("hdiutil"), [])
+        self.assertEqual(list(self.apps.iterdir()), [])
+        self.reset()
+        result = self.run_darwin()
+        self.assertEqual(result.stderr, "vaakora: no macOS build in release latest\n")
+        # An Intel Mac and a release with only the Apple Silicon image.
+        self.reset()
+        (self.release / "SHA256SUMS").write_text("0" * 64 + f"  {DMGS['aarch64']}\n")
+        result = self.run_darwin(extra={"FAKE_ARM64": ""})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no macOS build in release latest", result.stderr)
+        self.assertEqual(self.downloads(), [f"{LATEST}/SHA256SUMS"])
+
+    def test_darwin_failed_copy_keeps_the_old_app(self) -> None:
+        self.darwin_setup()
+        self.old_app()
+        result = self.run_darwin(extra={"FAKE_DITTO_FAIL": "1"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("vaakora: could not copy", result.stderr)
+        self.assertNotIn("Vaakora is installed", result.stdout)
+        self.assertTrue((self.app / "Contents/MacOS/vaakora").is_file(), sorted(self.app.rglob("*")))
+        self.assertEqual((self.app / "Contents/MacOS/vaakora").read_text(), "old version\n")
+        self.assertEqual([path.name for path in self.apps.iterdir()], ["Vaakora.app"])
+        self.assertEqual(len(self.called("hdiutil detach")), 1, self.calls())
+        self.assertEqual(self.called("ln"), [])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_darwin_stale_partial_copy_is_replaced(self) -> None:
+        self.darwin_setup()
+        self.staged.mkdir()
+        (self.staged / "left-over").write_text("from an interrupted run\n")
+        self.assert_app(self.run_darwin(), "aarch64")
+        self.assertEqual([path.name for path in self.app.iterdir()], ["Contents"])
+
+    def test_darwin_links_the_command_line(self) -> None:
+        self.darwin_setup()
+        result = self.run_darwin()
+        self.assert_app(result, "aarch64")
+        target = f"{self.app}/Contents/MacOS/vaakora"
+        self.assertEqual(self.called("ln"), [f"ln -sf {target} {self.link}"])
+        self.assertEqual(os.readlink(self.link), target)
+        self.assertEqual(self.link.read_text(), f"fixture {DMGS['aarch64']}\n")
+        self.assertEqual(self.called("sudo"), [])
+        # A link left by an older install is replaced.
+        self.link.unlink()
+        self.link.symlink_to("/nowhere/vaakora")
+        self.log.write_text("")
+        self.assert_app(self.run_darwin(), "aarch64")
+        self.assertEqual(os.readlink(self.link), target)
+
+    def test_darwin_says_when_local_bin_is_not_on_path(self) -> None:
+        self.darwin_setup()
+        result = self.run_darwin()
+        self.assert_app(result, "aarch64")
+        notes = [line for line in result.stdout.splitlines() if "PATH" in line]
+        self.assertEqual(len(notes), 1, result.stdout)
+        self.assertIn('export PATH="$HOME/.local/bin:$PATH"', notes[0])
+        self.assertIn("~/.zshrc", notes[0])
+        self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_darwin_is_quiet_when_local_bin_is_on_path(self) -> None:
+        self.darwin_setup()
+        result = self.run_darwin(extra={"PATH": f"{self.bin}:{self.home}/.local/bin:{self.tools}"})
+        self.assert_app(result, "aarch64")
+        self.assertNotIn("PATH", result.stdout)
+
+    def test_darwin_uses_sudo_only_when_applications_is_not_writable(self) -> None:
+        self.darwin_setup()
+        self.old_app()
+        self.fake("sudo", FAKE_ROOT_SUDO)
+        result = self.run_darwin(extra={"FAKE_SUDO_UNLOCK": self.lock(self.apps)})
+        self.assert_app(result, "aarch64")
+        mount = self.called("hdiutil")[0].split()[5]
+        sudo = [
+            f"sudo rm -rf {self.staged}",
+            f"sudo ditto {mount}/Vaakora.app {self.staged}",
+            f"sudo rm -rf {self.app}",
+            f"sudo mv {self.staged} {self.app}",
+        ]
+        self.assertEqual(self.called("sudo"), ["sudo -n true", *sudo])
+        for line in sudo:
+            self.assertIn(f"Running: {line}", result.stdout)
+        # The link is in the user's home, so it never goes through sudo.
+        self.assertEqual(os.readlink(self.link), f"{self.app}/Contents/MacOS/vaakora")
+
+    def test_darwin_sudo_refusals_come_before_download(self) -> None:
+        self.darwin_setup()
+        self.lock(self.apps)
+        result = self.run_darwin(extra={"FAKE_SUDO_PASSWORD": "1"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("needs a password", result.stderr)
+        self.assertIn("no terminal", result.stderr)
+        self.assertEqual(self.called("curl"), [])
+        self.reset()
+        (self.bin / "sudo").unlink()
+        result = self.run_darwin()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("vaakora: needs sudo", result.stderr)
+        self.assertEqual(self.called("curl"), [])
+
+    def test_darwin_running_app_is_told_to_restart(self) -> None:
+        self.darwin_setup()
+        result = self.run_darwin(extra={"FAKE_RUNNING": "1"})
+        self.assert_app(result, "aarch64")
+        self.assertEqual(self.called("pgrep"), ["pgrep -x vaakora"])
+        self.assertEqual(len([line for line in result.stdout.splitlines() if "quit" in line.lower()]), 1, result.stdout)
+
+    def test_darwin_rejects_appimage_flag(self) -> None:
+        self.darwin_setup()
+        result = self.run_darwin("--appimage")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("vaakora: --appimage", result.stderr)
+        self.assertEqual(self.called("curl"), [])
+        self.assertEqual(list(self.apps.iterdir()), [])
+        self.assertFalse((self.home / ".local").exists())
 
 
 if __name__ == "__main__":
