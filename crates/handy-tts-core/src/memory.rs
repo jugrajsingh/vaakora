@@ -2,8 +2,8 @@ pub const MIN_AVAILABLE_BYTES: u64 = 1024 * 1024 * 1024;
 pub const LANE_RESERVE_BYTES: u64 = 1536 * 1024 * 1024;
 
 /// Memory the system can hand to a new process without swapping, in bytes: `MemAvailable` on
-/// Linux, free plus inactive pages on macOS. Systems with neither report `u64::MAX`, so the
-/// low-memory guard never refuses there.
+/// Linux; free, inactive and purgeable pages on macOS. Systems with neither report `u64::MAX`,
+/// so the low-memory guard never refuses there.
 #[cfg(target_os = "linux")]
 pub fn available_bytes() -> std::io::Result<u64> {
     parse_meminfo(&std::fs::read_to_string("/proc/meminfo")?).ok_or_else(|| {
@@ -39,7 +39,12 @@ pub fn available_bytes() -> std::io::Result<u64> {
     }
     // SAFETY: `sysconf` takes no pointers.
     let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    pages_to_bytes(info.free_count, info.inactive_count, page_size)
+    pages_to_bytes(
+        info.free_count,
+        info.inactive_count,
+        info.purgeable_count,
+        page_size,
+    )
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn available_bytes() -> std::io::Result<u64> {
@@ -59,13 +64,22 @@ pub fn parse_meminfo(meminfo: &str) -> Option<u64> {
         .checked_mul(1024)
 }
 
-/// Free plus inactive pages in bytes. `page_size` is `sysconf`'s answer, -1 when it failed.
+/// Free, inactive and purgeable pages in bytes. Purgeable pages count because macOS hands them
+/// back on demand; without them a healthy but busy Mac reads as short of memory. `page_size` is
+/// `sysconf`'s answer, -1 when it failed.
 #[cfg(any(target_os = "macos", test))]
-fn pages_to_bytes(free: u32, inactive: u32, page_size: i64) -> std::io::Result<u64> {
+fn pages_to_bytes(
+    free: u32,
+    inactive: u32,
+    purgeable: u32,
+    page_size: i64,
+) -> std::io::Result<u64> {
     u64::try_from(page_size)
         .ok()
         .filter(|size| *size > 0)
-        .and_then(|size| (u64::from(free) + u64::from(inactive)).checked_mul(size))
+        .and_then(|size| {
+            (u64::from(free) + u64::from(inactive) + u64::from(purgeable)).checked_mul(size)
+        })
         .ok_or_else(|| std::io::Error::other(format!("unusable page size {page_size}")))
 }
 
@@ -123,16 +137,17 @@ mod tests {
         assert!(parse_meminfo("MemAvailable: 18014398509481984 kB\n").is_none());
     }
 
-    /// Guards the macOS arithmetic: both page counts count, and a failed `sysconf` is an error.
+    /// Guards the macOS arithmetic: all three page counts count, and a failed `sysconf` is an
+    /// error.
     #[test]
-    fn free_and_inactive_pages_become_bytes() {
-        assert_eq!(pages_to_bytes(3, 5, 16384).unwrap(), 131072);
+    fn free_inactive_and_purgeable_pages_become_bytes() {
+        assert_eq!(pages_to_bytes(3, 5, 7, 16384).unwrap(), 245760);
         assert_eq!(
-            pages_to_bytes(u32::MAX, u32::MAX, 16384).unwrap(),
-            2 * u64::from(u32::MAX) * 16384
+            pages_to_bytes(u32::MAX, u32::MAX, u32::MAX, 16384).unwrap(),
+            3 * u64::from(u32::MAX) * 16384
         );
-        assert!(pages_to_bytes(3, 5, -1).is_err());
-        assert!(pages_to_bytes(3, 5, 0).is_err());
+        assert!(pages_to_bytes(3, 5, 7, -1).is_err());
+        assert!(pages_to_bytes(3, 5, 7, 0).is_err());
     }
 
     /// Guards the Linux read end to end: this machine has a readable, non-zero `MemAvailable`.
