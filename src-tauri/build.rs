@@ -26,7 +26,7 @@ fn main() {
 
     // CPAL (handy-recorder's and rodio's) links two CoreAudio functions that
     // only exist on macOS 14.2+. Weak-link the framework so Handy still
-    // launches on older macOS (minimumSystemVersion is 10.15).
+    // launches on older macOS (minimumSystemVersion is 11.0).
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,CoreAudio");
         link_clang_rt_osx();

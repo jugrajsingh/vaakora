@@ -72,6 +72,11 @@ Handy is a cross-platform desktop speech-to-text application built with Tauri 2.
 - `overlay.rs` - Recording overlay window (platform-specific)
 - `signal_handle.rs` - `send_transcription_input()` reusable function
 - `utils.rs` - Platform detection helpers
+- `runtime_dir.rs` - Where the per-user runtime folder comes from on each system (`$XDG_RUNTIME_DIR` on Linux, the per-user temporary folder on macOS)
+
+### Packaging (packaging/)
+
+- `macos/` - macOS helper build, signing and smoke scripts, run by `.github/workflows/macos.yml` (see [packaging/README.md](packaging/README.md))
 
 ### Frontend Structure (src/)
 

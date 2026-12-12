@@ -190,11 +190,11 @@ Right after the app starts, `vaakora read` can return exit 5 (`tts-unavailable`)
 
 - **Explicit only:** the skills never run on their own. In Claude Code you invoke `/vaakora-read <path>` or `/vaakora-stop`, and in Codex `$vaakora-read`. Installing is a command you run; nothing installs a skill for you.
 - **Your files are safe:** the command refuses to touch a skill folder it did not write, and `vaakora agent uninstall` removes only the files it wrote.
-- **A temporary file:** to read text from the conversation, the skill writes it to a file in `$XDG_RUNTIME_DIR`, never in a repository, and deletes it after `vaakora read` finishes. Claude Code may ask once before it allows that deletion.
+- **A temporary file:** to read text from the conversation, the skill writes it to a file in `$XDG_RUNTIME_DIR` (on macOS, in `$TMPDIR`), never in a repository, and deletes it after `vaakora read` finishes. Claude Code may ask once before it allows that deletion.
 
 ### Privacy
 
-- The app listens on `$XDG_RUNTIME_DIR/vaakora.sock` (or `$VAAKORA_SOCKET`). The socket is readable and writable only by you, in a folder only you can open, and the app answers only processes that run as your user.
+- On Linux the app listens on `$XDG_RUNTIME_DIR/vaakora.sock`. On macOS it listens on `vaakora.sock` in your per-user temporary folder, the one `getconf DARWIN_USER_TEMP_DIR` prints. `$VAAKORA_SOCKET` overrides the path on both. The socket is readable and writable only by you, in a folder only you can open, and the app answers only processes that run as your user.
 - Text reaches the app through a file or standard input, never as an argument, and the socket's own logging never holds it.
 - The socket is local to the machine. Nothing is sent over a network.
 
@@ -241,11 +241,45 @@ Or install a package by hand: download the package for your distribution from th
 - If the AppImage does not start, install FUSE 2 (`libfuse2`) or run it with `--appimage-extract-and-run`.
 - There is no automatic update. Run the install command again to upgrade, or install the newer package from Releases by hand.
 
+### macOS
+
+A macOS build exists, but it is not released yet. GitHub Actions builds it, and it has not been tested on a real Mac. It needs a Mac with Apple Silicon and macOS 11.0 or newer. There is no build for Intel Macs.
+
+1. Sign in to GitHub and open a finished run of the [`macos` workflow](https://github.com/jugrajsingh/vaakora/actions/workflows/macos.yml). Download the artifact `vaakora-macos-arm64`. It holds a `.dmg` and `SHA256SUMS`, and GitHub keeps it for 14 days.
+2. Unzip it and check the download in that folder:
+
+   ```bash
+   shasum -a 256 -c SHA256SUMS
+   ```
+
+3. Open the `.dmg` and drag Vaakora into Applications.
+4. Open Vaakora. The app is signed ad hoc and not notarized, so macOS may refuse to open it the first time: open System Settings, Privacy & Security, and choose Open Anyway.
+5. Grant Microphone and Accessibility when Vaakora asks.
+6. To use the `vaakora` command, link it into `~/.local/bin`:
+
+   ```bash
+   mkdir -p ~/.local/bin && ln -sf /Applications/Vaakora.app/Contents/MacOS/vaakora ~/.local/bin/vaakora
+   ```
+
+   If `~/.local/bin` is not on your `PATH`, put this line in `~/.zshrc`: `export PATH="$HOME/.local/bin:$PATH"`.
+
+- **Updates:** in-app updates are off. To update, install the newer build the same way. The signature changes with every build, so macOS may ask for Accessibility and Microphone again after each update.
+- **The one-line installer:** the install command above also knows macOS. It downloads the `.dmg` from a release, checks it, installs or replaces `/Applications/Vaakora.app`, links `~/.local/bin/vaakora` and says so if `~/.local/bin` is not on your `PATH`. No release holds a macOS build yet, so today it stops with `no macOS build in release latest`. On an Intel Mac it will always stop, with `no macOS build for Intel Macs in release <version>: Vaakora for macOS needs Apple Silicon`.
+
 ## Platform support
 
 - Linux x86_64: the Fedora, Debian, Ubuntu and Arch packages above, each install-tested in a clean container; the AppImage was tested the same way on Fedora 45, Debian 12, Ubuntu 22.04 and Arch. Used daily on Fedora 45 (KDE Plasma, Wayland) on an Intel Core Ultra 7 258V.
 - The device ratings shown in Models, Read aloud were measured on that one machine. Other hardware may rank devices differently.
-- Windows and macOS: coming soon. Local cleanup, read aloud and the command line are not ported yet, so a Windows or macOS build from source runs only the features Vaakora shares with upstream Handy and is untested. People who want to try are welcome and can report what they find.
+- macOS on Apple Silicon (macOS 11.0 or newer): built by GitHub Actions and not released yet. See [macOS](#macos) under Install. The build is checked on the build machine only: the app and its two helpers are signed and start, and the tests for the command line, the socket and the helpers pass. Nobody has run it on a real Mac yet.
+  - **There by design, untested on a Mac:** dictation, cleanup with the local model (`llama-server` with Metal), read aloud on the CPU, the command line and the agent skills, model downloads, history and the copy from Handy.
+  - **Not on macOS:**
+    - Paste from the primary selection. macOS has no primary selection.
+    - The Linux typing tools (wtype, xdotool, dotool, ydotool, kwtype). They do not exist there. macOS pastes through the system clipboard and Accessibility.
+    - Read aloud on a GPU or NPU. OpenVINO is not built for macOS, so read aloud runs on the CPU.
+    - In-app updates. They are off. Install the newer build to update.
+    - The deb, rpm and AppImage packages. They are for Linux.
+    - Intel Macs. There is no Intel build.
+- Windows: coming soon. Local cleanup, read aloud and the command line are not ported yet, so a Windows build from source runs only the features Vaakora shares with upstream Handy and is untested. People who want to try are welcome and can report what they find.
 - There is one maintainer.
 
 ## Building
@@ -266,6 +300,10 @@ Or install a package by hand: download the package for your distribution from th
    bun tauri dev
    bun run tauri build
    ```
+
+### Build on a Mac
+
+On a Mac with Apple Silicon, the scripts in `packaging/macos/` build and sign the two helpers, then Tauri builds the app and the `.dmg`. The steps and what they need are in the [macOS build](BUILD.md#macos-build-apple-silicon) section of BUILD.md, and each script is described in [packaging/README.md](packaging/README.md#macos-helpers).
 
 ### Build the Linux packages
 

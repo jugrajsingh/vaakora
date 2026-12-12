@@ -8,6 +8,13 @@ This project is built on [Handy](https://github.com/cjpais/Handy) v0.10.1 and do
 
 - CONTRIBUTING.md, SECURITY.md, issue forms and a pull request template.
 - A one-line installer for Linux x86_64 at https://vaakora.jugraj.dev/install.sh.
+- A macOS build for Apple Silicon (macOS 11.0 or newer), made by a GitHub Actions workflow (`.github/workflows/macos.yml`) as the artifact `vaakora-macos-arm64`: a `.dmg` and `SHA256SUMS`. It is not released yet and has not been tested on a real Mac. There is no build for Intel Macs.
+  - Dictation, cleanup with the local model (`llama-server` with Metal), read aloud on the CPU, the command line and the agent skills, model downloads, history and the copy from Handy are there by design.
+  - Not on macOS: paste from the primary selection (macOS has none), the Linux typing tools (wtype, xdotool, dotool, ydotool, kwtype), read aloud on a GPU or NPU (OpenVINO is not built for macOS), in-app updates, and the deb, rpm and AppImage packages.
+  - The app is signed ad hoc and not notarized: the first open needs Open Anyway in System Settings, Privacy & Security, and macOS may ask for Accessibility and Microphone again after each update.
+  - On macOS the control socket is `vaakora.sock` in the per-user temporary folder (the one `getconf DARWIN_USER_TEMP_DIR` prints), where Linux uses `$XDG_RUNTIME_DIR`. `$VAAKORA_SOCKET` overrides it on both.
+  - The one-line installer has a macOS branch: it installs or replaces `/Applications/Vaakora.app` and links `~/.local/bin/vaakora`. It finds a macOS build only once a release holds one.
+  - `packaging/macos/` holds the scripts that build, sign and check the macOS helpers and the app.
 
 ## [0.4.0] - 2026-11-26
 

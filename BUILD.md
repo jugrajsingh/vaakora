@@ -14,8 +14,10 @@ This guide covers how to set up the development environment and build Vaakora fr
 
 #### macOS
 
-- Xcode Command Line Tools
-- Install with: `xcode-select --install`
+- A Mac with Apple Silicon. Vaakora for macOS is built for `aarch64-apple-darwin` only.
+- Xcode, the full app and not only the Command Line Tools: the Swift bridge in `src-tauri/build.rs` needs it.
+- `git` and `cmake` on `PATH`, and the Rust standard library for the target: `rustup target add aarch64-apple-darwin`.
+- The steps are in [macOS build (Apple Silicon)](#macos-build-apple-silicon).
 
 #### Windows
 
@@ -99,7 +101,33 @@ bun tauri dev
 bun run tauri build
 ```
 
-This compiles a release binary and generates platform-specific bundles (deb, rpm, AppImage on Linux; dmg on macOS; msi on Windows).
+This compiles a release binary and generates platform-specific bundles (deb, rpm, AppImage on Linux; msi on Windows). On macOS, follow [macOS build (Apple Silicon)](#macos-build-apple-silicon) instead: the app bundles two helpers that have to be built and signed first.
+
+## macOS build (Apple Silicon)
+
+These are the steps the `build` job of `.github/workflows/macos.yml` runs. That job is the only place this build has run: it is not tested on a real Mac. Run them from the repository root.
+
+```bash
+export MACOSX_DEPLOYMENT_TARGET=11.0
+export CMAKE_POLICY_VERSION_MINIMUM=3.5
+
+bun install --frozen-lockfile
+bun run build
+
+packaging/macos/llama-server.sh arm64 src-tauri/llm-bin
+packaging/macos/tts-worker.sh aarch64-apple-darwin src-tauri/tts-bin
+packaging/macos/sign.sh src-tauri/llm-bin/llama-server src-tauri/tts-bin/vaakora-tts
+
+bun run tauri build --target aarch64-apple-darwin --bundles app,dmg
+```
+
+- `llama-server.sh` builds the local cleanup server with Metal, and `tts-worker.sh` builds the read aloud worker. Both download their sources, so the first run needs network access.
+- `sign.sh` signs the two helpers ad hoc. It runs before the Tauri build because Tauri copies the helpers into the app without signing them, then signs the app, which seals them in.
+- The app is written to `target/aarch64-apple-darwin/release/bundle/macos/Vaakora.app` and the disk image to `target/aarch64-apple-darwin/release/bundle/dmg/Vaakora_<version>_aarch64.dmg`.
+- To check the result as the workflow does, run `packaging/macos/smoke.sh` with the app path and the `.dmg` path. It also writes `SHA256SUMS` beside the `.dmg`.
+- The app is signed ad hoc and not notarized. The first time you open it, macOS may refuse: open System Settings, Privacy & Security, and choose Open Anyway.
+
+[packaging/README.md](packaging/README.md#macos-helpers) describes each script.
 
 ## Linux Install (from source)
 
@@ -147,7 +175,8 @@ open /Applications/Vaakora.app
 ```
 
 Grant Accessibility again when prompted. This does not reset Microphone or other TCC
-services, and official releases normally do not need it.
+services. The build from GitHub Actions is signed ad hoc too, so the same can happen
+after you update it.
 
 For optional diagnosis, compare the designated requirements of the previous and rebuilt
 bundles:

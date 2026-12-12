@@ -62,6 +62,14 @@
         terminal, a script or a coding agent. It needs the app to be running: it
         never starts it, and exits with 3 when there is nothing to talk to.
       </p>
+      <p>
+        On macOS the command is inside the app. The one-line installer links it
+        to <code>~/.local/bin/vaakora</code>. If you installed from the disk
+        image, link it yourself:
+      </p>
+      <pre class="wrapped">
+$ mkdir -p ~/.local/bin &amp;&amp; ln -sf /Applications/Vaakora.app/Contents/MacOS/vaakora ~/.local/bin/vaakora</pre
+      >
       <h2>Commands</h2>
       <ul>
         <li>
@@ -214,19 +222,22 @@ write ~/.agents/skills/vaakora-stop/agents/openai.yaml</pre
         </li>
         <li>
           <strong>A temporary file:</strong> to read text from the conversation,
-          the skill writes it to a file in <code>$XDG_RUNTIME_DIR</code>, never
-          in a repository, and deletes it after
-          <code>vaakora read</code> finishes. Claude Code may ask once before it
-          allows that deletion.
+          the skill writes it to a file in <code>$XDG_RUNTIME_DIR</code> (on
+          macOS, in <code>$TMPDIR</code>), never in a repository, and deletes it
+          after <code>vaakora read</code> finishes. Claude Code may ask once
+          before it allows that deletion.
         </li>
       </ul>
       <h2>Privacy</h2>
       <ul>
         <li>
-          The app listens on <code>$XDG_RUNTIME_DIR/vaakora.sock</code> (or
-          <code>$VAAKORA_SOCKET</code>). The socket is readable and writable
-          only by you, in a folder only you can open, and the app answers only
-          processes that run as your user.
+          On Linux the app listens on
+          <code>$XDG_RUNTIME_DIR/vaakora.sock</code>. On macOS it listens on
+          <code>vaakora.sock</code> in your per-user temporary folder, the one
+          <code>getconf DARWIN_USER_TEMP_DIR</code> prints.
+          <code>$VAAKORA_SOCKET</code> overrides the path on both. The socket is
+          readable and writable only by you, in a folder only you can open, and
+          the app answers only processes that run as your user.
         </li>
         <li>
           Text reaches the app through a file or standard input, never as an
