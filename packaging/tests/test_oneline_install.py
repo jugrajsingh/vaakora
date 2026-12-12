@@ -739,11 +739,33 @@ class OnelineInstallTests(unittest.TestCase):
         self.darwin_setup()
         self.assert_app(self.run_darwin(extra={"FAKE_UNAME_M": "x86_64", "FAKE_ARM64": "1"}), "aarch64")
 
-    def test_darwin_intel_installs_the_x64_dmg(self) -> None:
+    def test_darwin_intel_is_refused_even_when_the_release_lists_x64(self) -> None:
+        # Guards the Apple Silicon check in plan_macos: an Intel Mac stops
+        # before any download, with or without an x64 image in the release.
         self.darwin_setup()
-        self.assert_app(self.run_darwin(extra={"FAKE_UNAME_M": "x86_64", "FAKE_ARM64": ""}), "x64")
-        self.reset()
-        self.assert_app(self.run_darwin(extra={"FAKE_UNAME_M": "x86_64", "FAKE_ARM64": "0"}), "x64")
+        self.old_app()
+        cases = (
+            ({"FAKE_ARM64": ""}, "latest"),
+            ({"FAKE_ARM64": "0"}, "latest"),
+            ({"FAKE_ARM64": "", "VAAKORA_VERSION": "v9.9.9"}, "9.9.9"),
+        )
+        for extra, version in cases:
+            with self.subTest(extra=extra):
+                self.reset()
+                result = self.run_darwin(extra={"FAKE_UNAME_M": "x86_64", **extra})
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(
+                    result.stderr,
+                    f"vaakora: no macOS build for Intel Macs in release {version}: "
+                    "Vaakora for macOS needs Apple Silicon\n",
+                )
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.downloads(), [])
+                for tool in ("hdiutil", "ditto", "ln", "sudo"):
+                    self.assertEqual(self.called(tool), [], tool)
+                self.assertEqual((self.app / "Contents/MacOS/vaakora").read_text(), "old version\n")
+                self.assertFalse(self.link.is_symlink())
+                self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_darwin_version_pins_release(self) -> None:
         self.darwin_setup()
@@ -775,16 +797,6 @@ class OnelineInstallTests(unittest.TestCase):
         self.reset()
         result = self.run_darwin()
         self.assertEqual(result.stderr, "vaakora: no macOS build in release latest\n")
-        # An Intel Mac and a release with only the Apple Silicon image.
-        self.reset()
-        (self.release / "SHA256SUMS").write_text("0" * 64 + f"  {DMGS['aarch64']}\n")
-        result = self.run_darwin(extra={"FAKE_ARM64": ""})
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(
-            result.stderr,
-            "vaakora: no macOS build for Intel Macs in release latest: Vaakora for macOS needs Apple Silicon\n",
-        )
-        self.assertEqual(self.downloads(), [f"{LATEST}/SHA256SUMS"])
 
     def test_darwin_failed_copy_keeps_the_old_app(self) -> None:
         self.darwin_setup()

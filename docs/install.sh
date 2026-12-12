@@ -183,17 +183,17 @@ main() {
     fi
   }
 
-  # macOS: the disk image for this Mac's processor, and whether the copy needs sudo.
+  # macOS: Apple Silicon only, and whether the copy needs sudo.
   plan_macos() {
     [ "$force_appimage" = 0 ] || die "--appimage is for Linux: on macOS, run the installer without it"
     [ -n "${HOME:-}" ] || die "HOME is not set"
     kind=dmg
+    release=${VAAKORA_VERSION:-latest}
     # Ask the hardware, not the shell: uname says x86_64 in a Rosetta shell on
     # Apple Silicon. An Intel Mac has no such key, so sysctl fails there.
-    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
-      mac_arch=aarch64
-    else
-      mac_arch=x64
+    # Refused before any download, whatever the release lists.
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ]; then
+      die "no macOS build for Intel Macs in release ${release#v}: Vaakora for macOS needs Apple Silicon"
     fi
     apps_dir=${VAAKORA_APPLICATIONS:-/Applications}
     if [ ! -w "$apps_dir" ]; then
@@ -295,13 +295,11 @@ main() {
     deb) pattern='_amd64\.deb$' ;;
     arch) pattern='-x86_64\.pkg\.tar\.zst$' ;;
     appimage) pattern='_amd64\.AppImage$' ;;
-    dmg) pattern="_$mac_arch\\.dmg\$" ;;
+    dmg) pattern='_aarch64\.dmg$' ;;
   esac
   entry=$(grep -E -e "$pattern" "$tmp/SHA256SUMS" || true)
   if [ -z "$entry" ]; then
     if [ "$kind" = dmg ]; then
-      release=${VAAKORA_VERSION:-latest}
-      [ "$mac_arch" != x64 ] || die "no macOS build for Intel Macs in release ${release#v}: Vaakora for macOS needs Apple Silicon"
       die "no macOS build in release ${release#v}"
     fi
     die "SHA256SUMS lists no $kind package"
