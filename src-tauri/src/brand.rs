@@ -25,22 +25,40 @@ pub const UPDATE_ENDPOINT: Option<&str> = match env!("BRAND_UPDATE_ENDPOINT").is
 };
 
 /// Where the bundled helpers (`llm/llama-server`, `tts/<WORKER_BINARY>`) live
-/// for the running binary. An AppImage mounts at a new path on every start,
-/// so a fixed `INSTALL_DIR` would miss the copies inside it.
+/// for the running binary. An AppImage mounts at a new path on every start
+/// and a macOS app bundle sits wherever the user dragged it, so a fixed
+/// `INSTALL_DIR` would miss the copies inside them.
 pub fn install_dir() -> std::path::PathBuf {
     install_dir_from(std::env::current_exe().ok().as_deref())
 }
 
+/// The app bundle's `Contents/Helpers` when `exe` is inside one. Otherwise
 /// `<exe dir>/../lib/<DISPLAY_NAME>` when that is a directory, else
 /// `INSTALL_DIR`. The same rule tauri uses for the resource dir on Linux:
 /// `/usr/bin/vaakora` gives `/usr/lib/Vaakora`, an AppImage's
 /// `$APPDIR/usr/bin/vaakora` gives `$APPDIR/usr/lib/Vaakora`, and a cargo
 /// build (no sibling `lib/`) falls back to `INSTALL_DIR`.
 fn install_dir_from(exe: Option<&std::path::Path>) -> std::path::PathBuf {
+    if let Some(helpers) = exe.and_then(bundle_helpers) {
+        return helpers;
+    }
     exe.and_then(std::path::Path::parent)
         .and_then(|bin| bin.join("../lib").join(DISPLAY_NAME).canonicalize().ok())
         .filter(|dir| dir.is_dir())
         .unwrap_or_else(|| std::path::PathBuf::from(INSTALL_DIR))
+}
+
+/// `<X.app>/Contents/Helpers` when `exe` resolves to
+/// `<X.app>/Contents/MacOS/<binary>` and that directory exists. Symlinks are
+/// resolved first, so a link to the binary from outside the bundle still
+/// finds it.
+fn bundle_helpers(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let exe = exe.canonicalize().ok()?;
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let helpers = contents.join("Helpers");
+    (macos.file_name()? == "MacOS" && contents.file_name()? == "Contents" && helpers.is_dir())
+        .then_some(helpers)
 }
 
 #[cfg(test)]
@@ -104,6 +122,55 @@ mod tests {
         assert_eq!(
             install_dir_from(None),
             std::path::PathBuf::from("/usr/lib/Vaakora")
+        );
+    }
+
+    /// Lays out `<d>/X.app/Contents/MacOS/vaakora`, plus `Contents/Helpers/`
+    /// when `with_helpers`.
+    fn bundle(with_helpers: bool) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let contents = dir.path().join("X.app/Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        let exe = contents.join("MacOS").join(PACKAGE_NAME);
+        std::fs::write(&exe, b"").unwrap();
+        if with_helpers {
+            std::fs::create_dir(contents.join("Helpers")).unwrap();
+        }
+        (dir, exe)
+    }
+
+    #[test]
+    fn app_bundle_layout_resolves_helpers() {
+        let (dir, exe) = bundle(true);
+        let expected = dir
+            .path()
+            .join("X.app/Contents/Helpers")
+            .canonicalize()
+            .unwrap();
+        assert_eq!(install_dir_from(Some(&exe)), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_bundle_reached_through_a_symlink_resolves_helpers() {
+        let (dir, exe) = bundle(true);
+        let link = dir.path().join("elsewhere").join(PACKAGE_NAME);
+        std::fs::create_dir(dir.path().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        let expected = dir
+            .path()
+            .join("X.app/Contents/Helpers")
+            .canonicalize()
+            .unwrap();
+        assert_eq!(install_dir_from(Some(&link)), expected);
+    }
+
+    #[test]
+    fn app_bundle_without_helpers_falls_back() {
+        let (_dir, exe) = bundle(false);
+        assert_eq!(
+            install_dir_from(Some(&exe)),
+            std::path::PathBuf::from(INSTALL_DIR)
         );
     }
 }
