@@ -313,6 +313,14 @@ mod tests {
         (client, done_rx)
     }
 
+    /// The error of a write to a connection the server has already closed.
+    fn refused_write(error: &std::io::Error) -> bool {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+        )
+    }
+
     fn closed(stream: &mut BufReader<UnixStream>) -> bool {
         let mut rest = String::new();
         match stream.read_line(&mut rest) {
@@ -538,12 +546,36 @@ mod tests {
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        client.write_all(line.as_bytes()).unwrap();
+        // The server stops reading at the limit, replies and closes. A client whose last bytes
+        // are not in the socket buffer by then (always on macOS, whose buffer is small) has
+        // that write refused; the reply is already in its receive buffer and must still arrive.
+        if let Err(e) = client.write_all(line.as_bytes()) {
+            assert!(refused_write(&e), "{e:?}");
+        }
         let mut lines = BufReader::new(client);
         let v = read_reply(&mut lines);
         assert_eq!(v["error"]["message"], "request line too long");
         assert!(closed(&mut lines), "the server closes the connection");
         assert_eq!(fake.calls(), vec!["status".to_string()]);
+    }
+
+    #[test]
+    fn the_refusal_reaches_a_client_that_is_still_writing() {
+        let (mut client, done) = connection(Arc::new(Fake::ok()), Duration::from_secs(5));
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client.write_all(&vec![b'a'; MAX_LINE_BYTES]).unwrap();
+        assert!(
+            done.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "the server closes at the limit"
+        );
+        let late = client.write_all(b"a\n").unwrap_err();
+        assert!(refused_write(&late), "{late:?}");
+        let mut lines = BufReader::new(client);
+        let v = read_reply(&mut lines);
+        assert_eq!(v["error"]["message"], "request line too long");
+        assert!(closed(&mut lines), "the server closes the connection");
     }
 
     #[test]
@@ -568,13 +600,14 @@ mod tests {
     #[test]
     fn a_silent_client_is_disconnected() {
         let (client, done) = connection(Arc::new(Fake::ok()), Duration::from_millis(200));
+        // Set before the server closes: macOS refuses socket options once the peer is gone.
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         assert!(
             done.recv_timeout(Duration::from_secs(5)).is_ok(),
             "an idle connection is closed"
         );
-        client
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
         assert!(closed(&mut BufReader::new(client)));
     }
 
