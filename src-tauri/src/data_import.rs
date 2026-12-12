@@ -1,5 +1,6 @@
 //! First start: copy the previous app's data (settings, histories, recordings,
-//! vocabulary, models, web storage) into this app's data dir.
+//! vocabulary, models and, except on macOS, web storage) into this app's data
+//! dir.
 //!
 //! Runs in `run()` before the Tauri builder, so nothing has opened the new
 //! data dir yet. The copy is built in a unique staging dir next to the new dir
@@ -27,7 +28,7 @@ pub struct ImportPaths {
 
 impl ImportPaths {
     /// `dirs::data_dir()` joined with the legacy and the current app id, the
-    /// resolution Tauri uses for `app_data_dir` on Linux.
+    /// resolution Tauri uses for `app_data_dir` on Linux and macOS.
     pub fn resolve() -> Option<Self> {
         let base = dirs::data_dir()?;
         Some(Self {
@@ -57,7 +58,8 @@ pub struct DataImportReport {
     /// The new data dir (the failure card says to delete it before retrying).
     pub to: String,
     pub error: Option<String>,
-    /// Symlinks found under the allowlist and not followed.
+    /// Found and not copied: symlinks under the allowlist (not followed) and,
+    /// on macOS, the old app's web storage folder.
     pub skipped: Vec<String>,
     pub dismissed: bool,
 }
@@ -71,9 +73,33 @@ const ALLOWLIST: [&str; 7] = [
     "tts-vocabulary.json",
     "recordings",
     "models",
-    "localstorage",
+    WEB_STORAGE,
 ];
 const SETTINGS_FILE: &str = "settings_store.json";
+/// The web view's local storage (the theme, the open tab, an unfinished
+/// onboarding): a folder in the data dir under WebKitGTK only.
+const WEB_STORAGE: &str = "localstorage";
+
+/// The allowlist for this platform. macOS keeps web storage outside the data
+/// dir and in another layout, so a `localstorage` entry there is not the web
+/// view's and is left behind.
+fn import_allowlist(macos: bool) -> impl Iterator<Item = &'static str> {
+    ALLOWLIST
+        .into_iter()
+        .filter(move |name| !(macos && *name == WEB_STORAGE))
+}
+
+/// Where the macOS web view keeps the old app's web storage:
+/// `~/Library/WebKit/<app id>`, beside `~/Library/Application Support/<app id>`.
+fn macos_web_storage(old: &Path) -> Option<PathBuf> {
+    Some(
+        old.parent()?
+            .parent()?
+            .join("WebKit")
+            .join(old.file_name()?),
+    )
+}
+
 /// Copies of a file the old app may be rewriting (settings, WAL databases)
 /// before the import gives up.
 const ATTEMPTS: usize = 3;
@@ -90,6 +116,17 @@ pub fn import_if_needed(
     paths: &ImportPaths,
     portable: bool,
     copy: &dyn Fn(&Path, &Path) -> io::Result<u64>,
+) -> Option<DataImportReport> {
+    import_for(paths, portable, copy, cfg!(target_os = "macos"))
+}
+
+/// [`import_if_needed`] with the platform passed in. With `macos`, web
+/// storage is not copied and the report lists its folder as skipped.
+fn import_for(
+    paths: &ImportPaths,
+    portable: bool,
+    copy: &dyn Fn(&Path, &Path) -> io::Result<u64>,
+    macos: bool,
 ) -> Option<DataImportReport> {
     if portable || exists(&paths.new) || !paths.old.join(SETTINGS_FILE).is_file() {
         return None;
@@ -120,7 +157,7 @@ pub fn import_if_needed(
     let staging = base.join(format!("{}{}", staging_prefix(&name), unique_suffix()));
     let mut copied = report(ImportStatus::Copied, None);
     let built = create_private_dir(&staging)
-        .and_then(|()| copy_allowlist(&paths.old, &staging, copy, &mut copied))
+        .and_then(|()| copy_allowlist(&paths.old, &staging, copy, macos, &mut copied))
         .and_then(|()| write_report(&staging, &copied));
     let result = built.and_then(|()| {
         if exists(&paths.new) {
@@ -252,9 +289,10 @@ fn copy_allowlist(
     old: &Path,
     staging: &Path,
     copy: &dyn Fn(&Path, &Path) -> io::Result<u64>,
+    macos: bool,
     report: &mut DataImportReport,
 ) -> io::Result<()> {
-    for name in ALLOWLIST {
+    for name in import_allowlist(macos) {
         let src = old.join(name);
         let meta = match fs::symlink_metadata(&src) {
             Ok(meta) => meta,
@@ -269,11 +307,16 @@ fn copy_allowlist(
         report.bytes_total += match name {
             SETTINGS_FILE => copy_settings(&src, &dst, copy)?,
             "history.db" | "tts-history.db" => copy_sqlite(&src, &dst, copy)?,
-            "localstorage" => copy_tree(&src, &dst, copy, true, report)?,
+            WEB_STORAGE => copy_tree(&src, &dst, copy, true, report)?,
             _ if meta.is_dir() => copy_tree(&src, &dst, copy, false, report)?,
             _ => copy(&src, &dst).map_err(|e| with_path(e, &src))?,
         };
         report.items.push(name.to_string());
+    }
+    if macos {
+        if let Some(web_storage) = macos_web_storage(old).filter(|dir| exists(dir)) {
+            report.skipped.push(web_storage.display().to_string());
+        }
     }
     Ok(())
 }
@@ -1335,6 +1378,55 @@ mod tests {
         assert!(report.error.unwrap().contains("integrity_check"));
         assert_eq!(listing(&f.paths.new), [REPORT_FILE]);
         assert!(staging_left(&f.base).is_empty());
+    }
+
+    /// Guards the macOS allowlist and the skipped entry: web storage is not
+    /// copied, and its folder is named in the report.
+    #[test]
+    fn macos_report_names_web_storage_as_skipped() {
+        let f = fixture();
+        let web_storage = macos_web_storage(&f.paths.old).unwrap();
+        assert_eq!(
+            web_storage,
+            f.base.parent().unwrap().join("WebKit/old.app"),
+            "beside the data dir's parent, as ~/Library/WebKit/<app id>"
+        );
+        write(&web_storage.join("WebsiteData/x"), b"web storage");
+        let before = manifest(&web_storage);
+        let report = import_for(&f.paths, false, &fs_copy, true).expect("an import");
+        assert_eq!(report.status, ImportStatus::Copied);
+        assert_eq!(report.items, ALLOWLIST_NAMES[..6]);
+        assert_eq!(report.skipped, [web_storage.display().to_string()]);
+        assert!(
+            !f.paths.new.join("localstorage").exists(),
+            "a localstorage entry in the old dir is not the macOS web view's"
+        );
+        assert_eq!(manifest(&web_storage), before, "only named, never touched");
+        assert_eq!(visible_report(&f.paths.new), Some(report));
+    }
+
+    /// Guards the existence check: nothing is listed as skipped when the old
+    /// app left no web storage.
+    #[test]
+    fn macos_report_skips_nothing_without_web_storage() {
+        let f = fixture();
+        let report = import_for(&f.paths, false, &fs_copy, true).expect("an import");
+        assert_eq!(report.items, ALLOWLIST_NAMES[..6]);
+        assert_eq!(report.skipped, Vec::<String>::new());
+    }
+
+    /// Guards the Linux side of the platform switch: the WebKit folder beside
+    /// the data dir's parent is never listed when `macos` is false.
+    #[test]
+    fn linux_report_ignores_a_webkit_folder() {
+        let f = fixture();
+        write(
+            &macos_web_storage(&f.paths.old).unwrap().join("x"),
+            b"unrelated",
+        );
+        let report = import_for(&f.paths, false, &fs_copy, false).expect("an import");
+        assert_eq!(report.items, ALLOWLIST_NAMES);
+        assert_eq!(report.skipped, Vec::<String>::new());
     }
 
     #[test]

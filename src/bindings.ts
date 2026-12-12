@@ -1695,7 +1695,8 @@ from: string;
  */
 to: string; error: string | null; 
 /**
- * Symlinks found under the allowlist and not followed.
+ * Found and not copied: symlinks under the allowlist (not followed) and,
+ * on macOS, the old app's web storage folder.
  */
 skipped: string[]; dismissed: boolean }
 /**
