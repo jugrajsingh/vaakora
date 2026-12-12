@@ -15,7 +15,9 @@ This guide covers how to set up the development environment and build Vaakora fr
 #### macOS
 
 - A Mac with Apple Silicon. Vaakora for macOS is built for `aarch64-apple-darwin` only.
-- Xcode, the full app and not only the Command Line Tools: the Swift bridge in `src-tauri/build.rs` needs it.
+- Xcode Command Line Tools. They are enough to build Vaakora.
+- Install with: `xcode-select --install`
+- Full Xcode is needed only for Apple Intelligence. With the Command Line Tools alone, `src-tauri/build.rs` prints a warning and builds a stub in its place. The GitHub Actions build uses full Xcode.
 - `git` and `cmake` on `PATH`, and the Rust standard library for the target: `rustup target add aarch64-apple-darwin`.
 - The steps are in [macOS build (Apple Silicon)](#macos-build-apple-silicon).
 
@@ -107,6 +109,8 @@ This compiles a release binary and generates platform-specific bundles (deb, rpm
 
 These are the steps the `build` job of `.github/workflows/macos.yml` runs. That job is the only place this build has run: it is not tested on a real Mac. Run them from the repository root.
 
+The runner has `CI=true` set, which makes `tauri build` skip the Finder styling of the `.dmg`. On your own Mac, without it, the `.dmg` step may ask for Automation permission. Set `CI=true` to skip the styling.
+
 ```bash
 export MACOSX_DEPLOYMENT_TARGET=11.0
 export CMAKE_POLICY_VERSION_MINIMUM=3.5
@@ -121,7 +125,7 @@ packaging/macos/sign.sh src-tauri/llm-bin/llama-server src-tauri/tts-bin/vaakora
 bun run tauri build --target aarch64-apple-darwin --bundles app,dmg
 ```
 
-- `llama-server.sh` builds the local cleanup server with Metal, and `tts-worker.sh` builds the read aloud worker. Both download their sources, so the first run needs network access.
+- `llama-server.sh` builds the local cleanup server with Metal, and `tts-worker.sh` builds the read aloud worker. `llama-server.sh` downloads the llama.cpp source. `tts-worker.sh` builds from this repository and downloads only licence files, and ONNX Runtime comes through the `ort` crate. So the first run needs network access.
 - `sign.sh` signs the two helpers ad hoc. It runs before the Tauri build because Tauri copies the helpers into the app without signing them, then signs the app, which seals them in.
 - The app is written to `target/aarch64-apple-darwin/release/bundle/macos/Vaakora.app` and the disk image to `target/aarch64-apple-darwin/release/bundle/dmg/Vaakora_<version>_aarch64.dmg`.
 - To check the result as the workflow does, run `packaging/macos/smoke.sh` with the app path and the `.dmg` path. It also writes `SHA256SUMS` beside the `.dmg`.

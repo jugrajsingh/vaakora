@@ -245,7 +245,7 @@ Or install a package by hand: download the package for your distribution from th
 
 A macOS build exists, but it is not released yet. GitHub Actions builds it, and it has not been tested on a real Mac. It needs a Mac with Apple Silicon and macOS 11.0 or newer. There is no build for Intel Macs.
 
-1. Sign in to GitHub and open a finished run of the [`macos` workflow](https://github.com/jugrajsingh/vaakora/actions/workflows/macos.yml). Download the artifact `vaakora-macos-arm64`. It holds a `.dmg` and `SHA256SUMS`, and GitHub keeps it for 14 days.
+1. Sign in to GitHub and open a successful run of the [`macos` workflow](https://github.com/jugrajsingh/vaakora/actions/workflows/macos.yml). Download the artifact `vaakora-macos-arm64`. It holds a `.dmg` and `SHA256SUMS`, and GitHub keeps it for 14 days.
 2. Unzip it and check the download in that folder:
 
    ```bash
@@ -270,7 +270,7 @@ A macOS build exists, but it is not released yet. GitHub Actions builds it, and 
 
 - Linux x86_64: the Fedora, Debian, Ubuntu and Arch packages above, each install-tested in a clean container; the AppImage was tested the same way on Fedora 45, Debian 12, Ubuntu 22.04 and Arch. Used daily on Fedora 45 (KDE Plasma, Wayland) on an Intel Core Ultra 7 258V.
 - The device ratings shown in Models, Read aloud were measured on that one machine. Other hardware may rank devices differently.
-- macOS on Apple Silicon (macOS 11.0 or newer): built by GitHub Actions and not released yet. See [macOS](#macos) under Install. The build is checked on the build machine only: the app and its two helpers are signed and start, and the tests for the command line, the socket and the helpers pass. Nobody has run it on a real Mac yet.
+- macOS on Apple Silicon (macOS 11.0 or newer): built by GitHub Actions and not released yet. See [macOS](#macos) under Install. The build is checked on the build machine only, by `packaging/macos/smoke.sh` and some of the Rust tests. The smoke test proves that the app bundle is signed and its signature verifies, that the two helpers pass their self-checks (`llama-server --version` and `vaakora-tts --self-test`) and that the `vaakora` command prints its help. The app's window is never opened there, and nobody has run the app on a real Mac yet.
   - **There by design, untested on a Mac:** dictation, cleanup with the local model (`llama-server` with Metal), read aloud on the CPU, the command line and the agent skills, model downloads, history and the copy from Handy.
   - **Not on macOS:**
     - Paste from the primary selection. macOS has no primary selection.

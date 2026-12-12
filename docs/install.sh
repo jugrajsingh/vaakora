@@ -8,9 +8,9 @@
 # or pacman); every other distribution gets the AppImage in ~/.local/bin.
 # Pass --appimage (sh -s -- --appimage when piped) to force the AppImage.
 #
-# macOS: downloads the disk image for the Mac's processor (Apple Silicon or
-# Intel), installs or replaces /Applications/Vaakora.app and links the vaakora
-# command into ~/.local/bin.
+# macOS: downloads the disk image for Apple Silicon (there is no build for
+# Intel Macs), installs or replaces /Applications/Vaakora.app and links the
+# vaakora command into ~/.local/bin.
 #
 # Environment:
 #   VAAKORA_VERSION      install this release (0.4.0 or v0.4.0) instead of the latest
