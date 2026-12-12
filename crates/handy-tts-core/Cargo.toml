@@ -19,3 +19,7 @@ sha2 = "0.10"
 unicode-width = "0.2"
 specta.workspace = true
 log.workspace = true
+
+# The low-memory guard reads free memory through Mach calls.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

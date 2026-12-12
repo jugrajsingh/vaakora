@@ -71,27 +71,10 @@ pub trait SynthEngine: Send {
     }
 }
 pub fn available_bytes(meminfo: &str) -> Result<u64> {
-    let line = meminfo
-        .lines()
-        .find(|line| line.starts_with("MemAvailable:"))
-        .context("MemAvailable missing")?;
-    let kib: u64 = line
-        .split_whitespace()
-        .nth(1)
-        .context("MemAvailable value missing")?
-        .parse()
-        .context("parse MemAvailable")?;
-    kib.checked_mul(1024).context("MemAvailable overflow")
+    handy_tts_core::memory::parse_meminfo(meminfo).context("MemAvailable missing or malformed")
 }
 pub fn memory_available() -> Result<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        available_bytes(&std::fs::read_to_string("/proc/meminfo").context("read MemAvailable")?)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(u64::MAX)
-    }
+    handy_tts_core::memory::available_bytes().context("read available memory")
 }
 
 /// Retries over-cap static inputs as ordered word-boundary parts with bounded PCM.

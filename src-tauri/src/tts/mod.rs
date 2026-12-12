@@ -36,23 +36,7 @@ pub enum TtsError {
     Generic,
 }
 pub fn memory_available() -> Result<u64, TtsError> {
-    #[cfg(target_os = "linux")]
-    {
-        let text = std::fs::read_to_string("/proc/meminfo").map_err(|_| TtsError::Memory)?;
-        let line = text
-            .lines()
-            .find(|line| line.starts_with("MemAvailable:"))
-            .ok_or(TtsError::Memory)?;
-        line.split_whitespace()
-            .nth(1)
-            .and_then(|value| value.parse::<u64>().ok())
-            .and_then(|value| value.checked_mul(1024))
-            .ok_or(TtsError::Memory)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(u64::MAX)
-    }
+    handy_tts_core::memory::available_bytes().map_err(|_| TtsError::Memory)
 }
 pub fn unload_after(
     timeout: crate::settings::ModelUnloadTimeout,
