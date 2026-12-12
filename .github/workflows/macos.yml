@@ -1,0 +1,36 @@
+name: macos
+on:
+  push:
+    branches: [feat/macos-port]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    # macos-26 ships the full Xcode that the Swift bridge in src-tauri/build.rs needs.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: ". -> target"
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+      # Tauri's build script needs the frontend dist to exist.
+      - name: Build frontend
+        run: bun run build
+      - name: cargo check
+        run: cargo check --workspace --all-targets --target aarch64-apple-darwin
+      - name: cargo clippy
+        if: always()
+        run: cargo clippy --workspace --all-targets --target aarch64-apple-darwin
