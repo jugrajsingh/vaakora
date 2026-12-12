@@ -54,7 +54,7 @@ for notice in "${ORT_NOTICES[@]}"; do
   name="${notice%% *}"
   want="${notice##* }"
   url="https://raw.githubusercontent.com/microsoft/onnxruntime/$ORT_TAG/$name"
-  if ! curl -fsSL --output "$fetched/$name" "$url"; then
+  if ! curl -fsSL --retry 3 --output "$fetched/$name" "$url"; then
     echo "refusing: could not download $url" >&2
     exit 1
   fi

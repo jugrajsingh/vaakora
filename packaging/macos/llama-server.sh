@@ -13,7 +13,7 @@ out_dir="$2"
 case "$arch" in
   arm64) arch_flags=(-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF) ;;
   # The instruction sets are named so the binary never depends on the build machine or on ggml's defaults; they match the Linux x86-64-v3 build.
-  x86_64) arch_flags=(-DGGML_METAL=OFF -DGGML_NATIVE=OFF -DGGML_ACCELERATE=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON) ;;
+  x86_64) arch_flags=(-DGGML_METAL=OFF -DGGML_NATIVE=OFF -DGGML_ACCELERATE=ON -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_BMI2=ON -DGGML_FMA=ON -DGGML_F16C=ON) ;;
   *) usage ;;
 esac
 
