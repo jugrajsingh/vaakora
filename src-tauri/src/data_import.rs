@@ -885,7 +885,7 @@ mod tests {
     #[test]
     fn copies_the_allowlist_when_new_dir_is_absent() {
         let f = fixture();
-        let report = import_if_needed(&f.paths, false, &fs_copy).expect("an import");
+        let report = import_for(&f.paths, false, &fs_copy, false).expect("an import");
         assert_eq!(report.status, ImportStatus::Copied);
         assert_eq!(report.items, ALLOWLIST_NAMES);
         assert_eq!(report.error, None);
@@ -1273,7 +1273,7 @@ mod tests {
             }
             copy_file(src, dst)
         };
-        let report = import_if_needed(&f.paths, false, &watching).expect("an import");
+        let report = import_for(&f.paths, false, &watching, false).expect("an import");
         assert_eq!(report.status, ImportStatus::Copied);
         let seen = seen.into_inner();
         assert!(seen.iter().any(|(dir, _)| dir.ends_with("models/tts/v")));
@@ -1360,7 +1360,7 @@ mod tests {
                 }
                 Ok(bytes)
             };
-            let report = import_if_needed(&f.paths, false, &live).expect("a report");
+            let report = import_for(&f.paths, false, &live, false).expect("a report");
             if every_time {
                 assert_eq!(report.status, ImportStatus::Failed);
                 assert_eq!(copies.get(), ATTEMPTS);
@@ -1423,7 +1423,7 @@ mod tests {
             }
             copy_file(src, dst)
         };
-        let report = import_if_needed(&f.paths, false, &swapped).expect("a report");
+        let report = import_for(&f.paths, false, &swapped, false).expect("a report");
         assert_eq!(report.status, ImportStatus::Failed);
         assert!(report.error.unwrap().contains("integrity_check"));
         assert_eq!(listing(&f.paths.new), [REPORT_FILE]);
@@ -1477,6 +1477,27 @@ mod tests {
         let report = import_for(&f.paths, false, &fs_copy, false).expect("an import");
         assert_eq!(report.items, ALLOWLIST_NAMES);
         assert_eq!(report.skipped, Vec::<String>::new());
+    }
+
+    /// Guards the entry point's platform switch: it copies what `import_for`
+    /// copies for the platform the test runs on.
+    #[test]
+    fn entry_point_imports_for_the_running_platform() {
+        let f = fixture();
+        let g = fixture();
+        for fixture in [&f, &g] {
+            write(
+                &macos_web_storage(&fixture.paths.old).unwrap().join("x"),
+                b"web storage",
+            );
+        }
+        let entry = import_if_needed(&f.paths, false, &fs_copy).expect("an import");
+        let direct =
+            import_for(&g.paths, false, &fs_copy, cfg!(target_os = "macos")).expect("an import");
+        assert_eq!(entry.status, ImportStatus::Copied);
+        assert_eq!(entry.items, direct.items);
+        assert_eq!(entry.skipped.len(), direct.skipped.len());
+        assert_eq!(listing(&f.paths.new), listing(&g.paths.new));
     }
 
     #[test]
