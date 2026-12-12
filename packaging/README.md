@@ -197,6 +197,20 @@ mise exec -- bun scripts/check-brand.ts --dist --rpm <absolute path of the RPM>
 
 Prints `BRAND PASS` or one line per problem. The `rpm` section reads the package with `rpm`, `rpm2cpio`, `cpio` and `strings` (a tool that is missing or exits non-zero is a reported problem, never a pass; so it runs on the host, not in the build image, and the overlap check needs the `handy` package installed): the header (name, summary, URL, vendor, licence, description) names neither Handy nor its author; every path is `/usr/bin/vaakora`, under `/usr/lib/Vaakora/`, `/usr/share/applications/Vaakora.desktop`, a `vaakora.png` icon or `/usr/share/licenses/vaakora/LICENSE`; the desktop entry has `Name=Vaakora`, `Exec=vaakora`, `Icon=vaakora` and no Handy; the licence equals the repository `LICENSE`; no path is also owned by the installed `handy` package; and the `vaakora` binary holds no "handy" string except the internal identifiers listed in `STRINGS_ALLOW` in `scripts/brand-rpm.ts`. Its unit tests are `bun test ./scripts/brand-rpm.test.ts`.
 
+## macOS helpers
+
+```bash
+packaging/macos/llama-server.sh <arm64|x86_64> <out-dir>
+packaging/macos/tts-worker.sh <aarch64-apple-darwin|x86_64-apple-darwin> <out-dir>
+packaging/macos/sign.sh <file>...
+```
+
+These build and sign the two helper programs a macOS build bundles. They run on macOS only (each refuses elsewhere), use no container, and are called by `.github/workflows/macos.yml`. They install nothing: `git`, `cmake`, Xcode's command line tools and `cargo` with the target's Rust standard library must already be there.
+
+- `llama-server.sh` clones the llama.cpp pin from [Pins](#pins) into `${RUNNER_TEMP:-packaging/.work}/llama.cpp-<commit>` (refused on a commit mismatch) and builds a static `llama-server` for one architecture and macOS 11.0 or later: Metal with the embedded shader library on `arm64`, Accelerate with AVX2, FMA and F16C on `x86_64`. It refuses a binary of another architecture and one that links a library outside `/usr/lib/` and `/System/Library/`, then installs `<out-dir>/llama-server`.
+- `tts-worker.sh` builds `vaakora-tts` for one Rust target with `ORT_LIB_PATH`, `ORT_LIB_LOCATION` and `ORT_PREFER_DYNAMIC_LINK` unset, so the worker links `ort`'s own static ONNX Runtime instead of the shared one the Linux packages ship. It refuses a worker that links an `onnxruntime` library dynamically, then installs `<out-dir>/vaakora-tts` and `<out-dir>/notices/INDIC-TINY-TTS-CODE-LICENSE`.
+- `sign.sh` refuses any path that is not a regular executable file, signs each file ad hoc with the hardened runtime (`codesign --force --sign - --options runtime --timestamp=none`), then checks each with `codesign --verify --strict`.
+
 ## Tests
 
 ```bash
