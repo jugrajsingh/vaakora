@@ -90,9 +90,10 @@ pub fn stop_child(child: &mut Child) {
 
 /// Runs under `/bin/sh -c` with the target PID as `$1` and the expected
 /// process name as `$2`. `cat` returns when every write end of stdin is
-/// closed, which the kernel does when the app dies. `ps -o comm=` prints a
-/// bare name on Linux and a full path on macOS, so the name check is a suffix
-/// match; it keeps a recycled PID from being killed.
+/// closed, which the kernel does when the app dies. `ps -o comm=` prints the
+/// executable's name on Linux and the path the process was started with on
+/// macOS, so the target is killed only when that output ends with the
+/// expected name; this keeps a recycled PID from being killed.
 #[cfg(unix)]
 const ORPHAN_WATCHER_SCRIPT: &str = r#"cat >/dev/null
 case "$(ps -o comm= -p "$1")" in
@@ -128,8 +129,8 @@ impl OrphanWatcher {
                 "orphan watcher needs a process name",
             ));
         }
-        let mut child = Command::new("/bin/sh")
-            .arg("-c")
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
             .arg(ORPHAN_WATCHER_SCRIPT)
             .arg("sh")
             .arg(target_pid.to_string())
@@ -138,8 +139,10 @@ impl OrphanWatcher {
             .env("PATH", path)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+        // The supervisor thread creates the pipe, so where pipes are not born
+        // close-on-exec no other supervised spawn can inherit its write end.
+        let mut child = spawn_from_supervisor(cmd)?;
         let stdin = child.stdin.take();
         Ok(Self { child, stdin })
     }
@@ -157,8 +160,8 @@ impl Drop for OrphanWatcher {
 }
 
 /// True when no process has this PID: `kill(pid, 0)` fails with `ESRCH`.
-/// A child that exited but was not reaped still has its PID, so this is
-/// false for it.
+/// On Linux a child that exited but was not reaped still has its PID, so
+/// this is false for it.
 #[cfg(all(test, unix))]
 pub(crate) fn process_gone(pid: u32) -> bool {
     // SAFETY: signal 0 sends nothing; kill(2) only checks that the PID exists.
@@ -285,6 +288,22 @@ mod tests {
             status.and_then(|status| status.signal()),
             Some(libc::SIGKILL)
         );
+        assert!(process_gone(target.0.id()));
+    }
+
+    /// Guards the name check matching the end of a path: macOS `ps` prints
+    /// the path a process was started with, Linux `ps` its bare name.
+    #[test]
+    fn watcher_matches_a_target_started_by_absolute_path() {
+        let path = WatcherPath::new();
+        let sleep = ["/bin/sleep", "/usr/bin/sleep"]
+            .into_iter()
+            .find(|candidate| std::path::Path::new(candidate).exists())
+            .unwrap();
+        let mut target = Reaped(Command::new(sleep).arg("60").spawn().unwrap());
+        let mut watcher = path.watch(&target.0, "sleep");
+        watcher.stdin = None;
+        assert!(wait_for_exit(&mut target.0, Duration::from_secs(5)).is_some());
         assert!(process_gone(target.0.id()));
     }
 

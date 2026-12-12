@@ -812,7 +812,6 @@ pub(crate) mod tests {
     }
 
     /// Polls `probe` every 10 ms until it returns `Some` or `limit` passes.
-    #[cfg(target_os = "linux")]
     fn poll_until<T>(limit: Duration, mut probe: impl FnMut() -> Option<T>) -> Option<T> {
         let deadline = Instant::now() + limit;
         loop {
@@ -826,7 +825,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn kill_switch_kills_a_running_child_and_owner_reaps_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -870,7 +868,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn ensure_loaded_publishes_the_child_pid_and_the_kill_switch_stops_the_start() {
         let dir = tempfile::tempdir().unwrap();
