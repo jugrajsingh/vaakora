@@ -647,6 +647,7 @@ pub(crate) fn paste_timeout(settings: &crate::settings::AppSettings, text: &str)
         )
 }
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn paste_tool(
     command: &mut Command,
     input: Option<Vec<u8>>,
@@ -691,7 +692,15 @@ pub(crate) fn read_selection_tool(
 #[derive(Clone, Copy)]
 enum ProcessCapture {
     None,
+    #[cfg_attr(
+        not(any(target_os = "linux", all(test, unix))),
+        expect(dead_code, reason = "only the Linux paste and typing tools use it")
+    )]
     Stderr,
+    #[cfg_attr(
+        not(any(target_os = "linux", all(test, unix))),
+        expect(dead_code, reason = "only the Linux tool probes use it")
+    )]
     Probe,
     #[cfg_attr(
         not(target_os = "linux"),
@@ -713,6 +722,7 @@ fn paste_probe_with_timeout(
 ) -> std::io::Result<std::process::Output> {
     run_paste_process(command, None, timeout, ProcessCapture::Probe)
 }
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn paste_tool_with_timeout(
     command: &mut Command,
     input: Option<Vec<u8>>,
