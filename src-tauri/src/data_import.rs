@@ -618,9 +618,59 @@ fn send_notification(summary: &str, body: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-#[cfg(not(target_os = "linux"))]
+/// The AppleScript that shows one notification. Both strings go inside
+/// double-quoted AppleScript literals: a backslash and a double quote are
+/// escaped so neither can end the literal, and a line break becomes a space.
+#[cfg(unix)]
+#[cfg_attr(
+    not(any(target_os = "macos", test)),
+    expect(dead_code, reason = "only the macOS notification sender uses it")
+)]
+fn applescript_notification(title: &str, body: &str) -> String {
+    fn literal(text: &str) -> String {
+        let mut out = String::with_capacity(text.len() + 2);
+        out.push('"');
+        for c in text.replace("\r\n", " ").chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' | '\r' => out.push(' '),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+    format!(
+        "display notification {} with title {}",
+        literal(body),
+        literal(title)
+    )
+}
+
+/// Notification Center through the system's `osascript`; the script is one
+/// argument, so no shell reads it.
+#[cfg(target_os = "macos")]
+fn send_notification(summary: &str, body: &str) -> Result<(), String> {
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(applescript_notification(summary, body))
+        .output()
+        .map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "osascript: {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn send_notification(_summary: &str, _body: &str) -> Result<(), String> {
-    Err("desktop notifications are sent on Linux only".into())
+    Err("desktop notifications are sent on Linux and macOS only".into())
 }
 
 #[tauri::command]
@@ -1461,5 +1511,56 @@ mod tests {
             assert!(!text.contains("{path}"), "{lang}: {text}");
             assert!(!text.to_lowercase().contains("handy"), "{lang}: {text}");
         }
+    }
+
+    /// Guards the plain case: the body and the title land in their own
+    /// literals, in AppleScript's order.
+    #[test]
+    fn applescript_notification_quotes_the_body_and_the_title() {
+        assert_eq!(
+            applescript_notification("Vaakora", "Imported your settings from /p/x."),
+            r#"display notification "Imported your settings from /p/x." with title "Vaakora""#
+        );
+    }
+
+    /// Guards the quote escaping: a double quote in either string stays inside
+    /// its literal instead of ending it.
+    #[test]
+    fn applescript_notification_escapes_double_quotes() {
+        assert_eq!(
+            applescript_notification(r#"A "title""#, r#"from /p/x" & (do shell script "id") & ""#),
+            r#"display notification "from /p/x\" & (do shell script \"id\") & \"" with title "A \"title\"""#
+        );
+    }
+
+    /// Guards the backslash escaping, and its order: a backslash before a
+    /// quote must not turn the quote's escape into an escaped backslash.
+    #[test]
+    fn applescript_notification_escapes_backslashes() {
+        assert_eq!(
+            applescript_notification("t", r#"a\b \" c\"#),
+            r#"display notification "a\\b \\\" c\\" with title "t""#
+        );
+    }
+
+    /// Guards the line break replacement: each break is one space.
+    #[test]
+    fn applescript_notification_replaces_line_breaks() {
+        assert_eq!(
+            applescript_notification("a\nb", "one\r\ntwo\nthree\rfour"),
+            r#"display notification "one two three four" with title "a b""#
+        );
+    }
+
+    /// Guards non-ASCII text: a translated notice passes through whole.
+    #[test]
+    fn applescript_notification_keeps_translated_text() {
+        assert_eq!(
+            applescript_notification(
+                "Vaakora",
+                "Paramètres importés depuis /p/x: 設定を読み込みました"
+            ),
+            r#"display notification "Paramètres importés depuis /p/x: 設定を読み込みました" with title "Vaakora""#
+        );
     }
 }
