@@ -133,9 +133,18 @@ echo "shasum $*" >> "$FAKE_LOG"
 shift 2
 exec "$FAKE_REAL_SHA256SUM" "$@"
 """
-# attach puts a Vaakora.app holding the image's bytes at the mount point.
+# attach puts a Vaakora.app holding the image's bytes at the mount point; detach takes it away.
+# FAKE_DETACH_FAIL=once refuses a plain detach, =always refuses -force too.
 FAKE_HDIUTIL = """#!/bin/sh
 echo "hdiutil $*" >> "$FAKE_LOG"
+if [ "$1" = detach ]; then
+  case "${FAKE_DETACH_FAIL:-}:$2" in
+    always:* | once:/*) exit 16 ;;
+  esac
+  [ "$2" != -force ] || shift
+  rm -rf "$2/Vaakora.app"
+  exit 0
+fi
 [ "$1" = attach ] || exit 0
 shift
 mount=
@@ -157,7 +166,28 @@ if [ -n "${FAKE_DITTO_FAIL:-}" ]; then
   echo partial > "$2/partial"
   exit 1
 fi
+# An interrupt part-way through the copy: the script's shell gets TERM while ditto runs.
+if [ -n "${FAKE_DITTO_INTERRUPT:-}" ]; then
+  mkdir -p "$2"
+  echo partial > "$2/partial"
+  kill -TERM "$PPID"
+  exit 0
+fi
 cp -R "$1" "$2"
+"""
+# Refuses to move the new copy into place when FAKE_MV_FAIL is set.
+FAKE_MV = """#!/bin/sh
+echo "mv $*" >> "$FAKE_LOG"
+case $1 in
+  */.Vaakora.app.new) [ -z "${FAKE_MV_FAIL:-}" ] || exit 1 ;;
+esac
+exec "$FAKE_REAL_MV" "$@"
+"""
+# Refuses the one call whose arguments are FAKE_RM_REFUSE.
+FAKE_RM = """#!/bin/sh
+echo "rm $*" >> "$FAKE_LOG"
+[ "$*" != "${FAKE_RM_REFUSE:-}" ] || exit 1
+exec "$FAKE_REAL_RM" "$@"
 """
 FAKE_LN = """#!/bin/sh
 echo "ln $*" >> "$FAKE_LOG"
@@ -617,6 +647,7 @@ class OnelineInstallTests(unittest.TestCase):
         self.apps = self.scratch / "Applications"
         self.app = self.apps / "Vaakora.app"
         self.staged = self.apps / ".Vaakora.app.new"
+        self.aside = self.apps / ".Vaakora.app.old"
         self.link = self.home / ".local/bin/vaakora"
         self.apps.mkdir()
         # A Mac has no glibc to report and no sha256sum.
@@ -646,6 +677,8 @@ class OnelineInstallTests(unittest.TestCase):
             "FAKE_UNAME_M": "arm64",
             "FAKE_ARM64": "1",
             "FAKE_REAL_LN": shutil.which("ln") or "",
+            "FAKE_REAL_MV": shutil.which("mv") or "",
+            "FAKE_REAL_RM": shutil.which("rm") or "",
             "FAKE_REAL_SHA256SUM": shutil.which("sha256sum") or "",
             "VAAKORA_APPLICATIONS": str(self.apps),
             **(extra or {}),
@@ -676,6 +709,7 @@ class OnelineInstallTests(unittest.TestCase):
         self.assert_app(result, "aarch64")
         self.assertEqual(self.called("sysctl"), ["sysctl -n hw.optional.arm64"])
         self.assertEqual(len(self.called("shasum -a 256 -c")), 1, self.calls())
+        self.assertEqual(len(self.called("hdiutil")), 2, self.calls())
         attach, detach = self.called("hdiutil")
         self.assertRegex(
             attach,
@@ -746,7 +780,10 @@ class OnelineInstallTests(unittest.TestCase):
         (self.release / "SHA256SUMS").write_text("0" * 64 + f"  {DMGS['aarch64']}\n")
         result = self.run_darwin(extra={"FAKE_ARM64": ""})
         self.assertEqual(result.returncode, 1)
-        self.assertIn("no macOS build in release latest", result.stderr)
+        self.assertEqual(
+            result.stderr,
+            "vaakora: no macOS build for Intel Macs in release latest: Vaakora for macOS needs Apple Silicon\n",
+        )
         self.assertEqual(self.downloads(), [f"{LATEST}/SHA256SUMS"])
 
     def test_darwin_failed_copy_keeps_the_old_app(self) -> None:
@@ -762,6 +799,83 @@ class OnelineInstallTests(unittest.TestCase):
         self.assertEqual(len(self.called("hdiutil detach")), 1, self.calls())
         self.assertEqual(self.called("ln"), [])
         self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def assert_old_app_only(self) -> None:
+        self.assertEqual([path.name for path in self.apps.iterdir()], ["Vaakora.app"])
+        self.assertTrue((self.app / "Contents/MacOS/vaakora").is_file(), sorted(self.app.rglob("*")))
+        self.assertEqual((self.app / "Contents/MacOS/vaakora").read_bytes(), b"old version\n")
+
+    def test_darwin_failed_swap_restores_the_old_app(self) -> None:
+        # Guards the "mv $old $app" restore in install_macos.
+        self.darwin_setup()
+        self.old_app()
+        self.fake("mv", FAKE_MV)
+        result = self.run_darwin(extra={"FAKE_MV_FAIL": "1"})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, f"vaakora: cannot replace {self.app}\n")
+        self.assertNotIn("Vaakora is installed", result.stdout)
+        self.assert_old_app_only()
+        self.assertEqual(self.called("ln"), [])
+
+    def test_darwin_removes_a_leftover_old_copy(self) -> None:
+        # Guards "$old" in the "rm -rf $new $old" before the copy.
+        self.darwin_setup()
+        self.old_app()
+        self.fake("mv", FAKE_MV)
+        (self.aside / "Contents/MacOS").mkdir(parents=True)
+        (self.aside / "Contents/MacOS/vaakora").write_text("left by an interrupted run\n")
+        # A failed swap puts back the app that was installed, not the leftover.
+        self.assertEqual(self.run_darwin(extra={"FAKE_MV_FAIL": "1"}).returncode, 1)
+        self.assert_old_app_only()
+        self.reset()
+        self.aside.mkdir()
+        self.assert_app(self.run_darwin(), "aarch64")
+        self.assertEqual([path.name for path in self.apps.iterdir()], ["Vaakora.app"])
+
+    def test_darwin_warns_when_the_old_copy_cannot_be_removed(self) -> None:
+        # Guards the "|| warn" after the final "rm -rf $old" in install_macos.
+        self.darwin_setup()
+        self.old_app()
+        self.fake("rm", FAKE_RM)
+        result = self.run_darwin(extra={"FAKE_RM_REFUSE": f"-rf {self.aside}"})
+        self.assert_app(result, "aarch64")
+        self.assertEqual(result.stderr, f"vaakora: warning: could not remove {self.aside}; you can delete it\n")
+        self.assertTrue(result.stdout.splitlines()[-3].startswith("Vaakora is installed"), result.stdout)
+
+    def test_darwin_interrupted_copy_leaves_no_staged_copy(self) -> None:
+        # Guards the removal of "$staged" in cleanup.
+        self.darwin_setup()
+        self.old_app()
+        result = self.run_darwin(extra={"FAKE_DITTO_INTERRUPT": "1"})
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertEqual(len(self.called("ditto")), 1)
+        self.assert_old_app_only()
+        self.assertEqual(len(self.called("hdiutil detach")), 1, self.calls())
+        self.assertEqual(self.called("ln"), [])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_darwin_detach_failure_is_retried_with_force(self) -> None:
+        # Guards the "hdiutil detach -force" retry in cleanup.
+        self.darwin_setup()
+        result = self.run_darwin(extra={"FAKE_DETACH_FAIL": "once"})
+        self.assert_app(result, "aarch64")
+        mount = self.called("hdiutil attach")[0].split()[5]
+        self.assertEqual(self.called("hdiutil detach"), [f"hdiutil detach {mount}", f"hdiutil detach -force {mount}"])
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_darwin_still_mounted_image_is_not_removed(self) -> None:
+        # Guards the second image_mounted check, and its return, in cleanup.
+        self.darwin_setup()
+        self.fake("rm", FAKE_RM)
+        result = self.run_darwin(extra={"FAKE_DETACH_FAIL": "always"})
+        self.assert_app(result, "aarch64")
+        self.assertEqual(len(list(self.tmp.iterdir())), 1, "the temporary directory was removed")
+        (left,) = self.tmp.iterdir()
+        self.assertEqual(len(self.called("hdiutil detach")), 2, self.calls())
+        self.assertEqual(result.stderr, f"vaakora: warning: could not unmount the disk image, so {left} was left behind\n")
+        self.assertTrue((left / "mount/Vaakora.app/Contents/MacOS/vaakora").is_file())
+        self.assertEqual([line for line in self.called("rm") if str(left) in line], [])
 
     def test_darwin_stale_partial_copy_is_replaced(self) -> None:
         self.darwin_setup()
@@ -810,10 +924,11 @@ class OnelineInstallTests(unittest.TestCase):
         self.assert_app(result, "aarch64")
         mount = self.called("hdiutil")[0].split()[5]
         sudo = [
-            f"sudo rm -rf {self.staged}",
+            f"sudo rm -rf {self.staged} {self.aside}",
             f"sudo ditto {mount}/Vaakora.app {self.staged}",
-            f"sudo rm -rf {self.app}",
+            f"sudo mv {self.app} {self.aside}",
             f"sudo mv {self.staged} {self.app}",
+            f"sudo rm -rf {self.aside}",
         ]
         self.assertEqual(self.called("sudo"), ["sudo -n true", *sudo])
         for line in sudo:

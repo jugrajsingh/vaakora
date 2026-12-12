@@ -30,7 +30,8 @@ set -eu
 main() {
   repo_url="https://github.com/jugrajsingh/vaakora"
   tmp=""
-  mounted=""
+  mount=""
+  staged=""
   sudo_cmd=""
 
   say() { printf '%s\n' "$*"; }
@@ -42,10 +43,20 @@ main() {
   have() { command -v "$1" >/dev/null 2>&1; }
   # A terminal can be opened: with curl | sh stdin is the script, so prompts use /dev/tty.
   have_tty() { (: </dev/tty) 2>/dev/null; }
+  # The macOS disk image is mounted: its mount point, created empty, has something in it.
+  image_mounted() { [ -n "$mount" ] && [ -n "$(ls -A "$mount" 2>/dev/null)" ]; }
   cleanup() {
-    # The macOS disk image, on every exit after it was mounted.
-    if [ -n "$mounted" ]; then
-      hdiutil detach "$mounted" >/dev/null 2>&1 || warn "could not unmount $mounted"
+    # A copy that failed or was interrupted before it replaced the app.
+    if [ -n "$staged" ]; then
+      in_apps rm -rf "$staged" || warn "could not remove $staged"
+    fi
+    if image_mounted; then
+      hdiutil detach "$mount" >/dev/null 2>&1 || hdiutil detach -force "$mount" >/dev/null 2>&1 || true
+      if image_mounted; then
+        # rm -rf must not walk into a mounted image.
+        warn "could not unmount the disk image, so $tmp was left behind"
+        return
+      fi
     fi
     if [ -n "$tmp" ]; then
       rm -rf "$tmp"
@@ -195,19 +206,29 @@ main() {
   # macOS: copy Vaakora.app out of the verified disk image and link the command line.
   install_macos() {
     app="$apps_dir/Vaakora.app"
-    staged="$apps_dir/.Vaakora.app.new"
+    new="$apps_dir/.Vaakora.app.new"
+    old="$apps_dir/.Vaakora.app.old"
     mkdir "$tmp/mount" || die "cannot create $tmp/mount"
-    hdiutil attach -nobrowse -readonly -mountpoint "$tmp/mount" "$pkg" >/dev/null || die "could not open $file"
-    mounted="$tmp/mount"
+    # Set before the attach, so an interrupt right after it still unmounts the image.
+    mount="$tmp/mount"
+    hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$pkg" >/dev/null </dev/null || die "could not open $file"
     # Copy beside the installed app, then swap: a failed copy leaves the old app as it was.
-    in_apps rm -rf "$staged" || die "cannot remove $staged"
-    if ! in_apps ditto "$mounted/Vaakora.app" "$staged"; then
-      in_apps rm -rf "$staged" || true
-      die "could not copy Vaakora.app into $apps_dir; nothing was changed"
+    in_apps rm -rf "$new" "$old" || die "cannot remove $new and $old"
+    # From here until the swap, cleanup removes the copy on every exit.
+    staged=$new
+    in_apps ditto "$mount/Vaakora.app" "$staged" || die "could not copy Vaakora.app into $apps_dir; nothing was changed"
+    # Move the old app aside rather than delete it, so a failed swap can put it back.
+    if [ -e "$app" ]; then
+      in_apps mv "$app" "$old" || die "cannot replace $app"
     fi
-    if ! { in_apps rm -rf "$app" && in_apps mv "$staged" "$app"; }; then
-      die "cannot replace $app"
+    if ! in_apps mv "$staged" "$app"; then
+      if [ ! -e "$old" ] || in_apps mv "$old" "$app"; then
+        die "cannot replace $app"
+      fi
+      die "cannot replace $app; the version you had is in $old"
     fi
+    staged=""
+    in_apps rm -rf "$old" || warn "could not remove $old; you can delete it"
 
     bin_dir="$HOME/.local/bin"
     mkdir -p "$bin_dir" || die "cannot create $bin_dir"
@@ -280,6 +301,7 @@ main() {
   if [ -z "$entry" ]; then
     if [ "$kind" = dmg ]; then
       release=${VAAKORA_VERSION:-latest}
+      [ "$mac_arch" != x64 ] || die "no macOS build for Intel Macs in release ${release#v}: Vaakora for macOS needs Apple Silicon"
       die "no macOS build in release ${release#v}"
     fi
     die "SHA256SUMS lists no $kind package"
