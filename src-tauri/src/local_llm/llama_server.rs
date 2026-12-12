@@ -1070,29 +1070,21 @@ PY"#,
     }
 
     #[test]
-    fn fix1_private_socket_rejects_symlinks_and_uses_xdg_runtime() {
+    fn fix1_private_socket_rejects_symlinks_and_uses_the_runtime_dir() {
         use std::os::unix::fs::PermissionsExt;
-        const CHILD: &str = "HANDY_TEST_WBSEC_RUNTIME";
-        if std::env::var_os(CHILD).is_none() {
-            let directory = tempfile::tempdir().unwrap();
-            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
-                .unwrap();
-            let status = Command::new(std::env::current_exe().unwrap()).args(["--exact", "local_llm::llama_server::tests::fix1_private_socket_rejects_symlinks_and_uses_xdg_runtime", "--nocapture"])
-                .env(CHILD, "1").env("XDG_RUNTIME_DIR", directory.path()).status().unwrap();
-            assert!(
-                status.success(),
-                "private runtime selection and symlink refusal must hold in the child"
-            );
-            return;
-        }
-        let root = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+        // The runtime directory is given to the backend here; how each system
+        // finds it is `crate::runtime_dir`'s to prove.
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let root = directory.path().to_path_buf();
         let mut backend = LlamaServerBackend::new();
+        backend.runtime_dir = Some(root.clone());
         backend.data_dir = Some(root.join("app-data"));
         std::fs::create_dir(root.join("app-data")).unwrap();
         assert_eq!(
             backend.socket_root().unwrap(),
             root,
-            "XDG_RUNTIME_DIR must select the private runtime root"
+            "the runtime directory must select the private runtime root"
         );
         let socket = PrivateSocket::create(&backend.socket_root().unwrap()).unwrap();
         assert_eq!(socket.path.parent().unwrap().parent().unwrap(), root);
