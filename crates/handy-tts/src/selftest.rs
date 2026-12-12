@@ -25,19 +25,27 @@ const INPUT: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
 
 /// Runs the built-in graph on the CPU through the session path the voices use and returns the
 /// line to print. That path loads a graph from a file, so the graph is written to `dir` for the
-/// length of the run.
+/// length of the run and removed however the run ends.
 pub fn run(dir: &Path) -> Result<String> {
     let path = dir.join(format!("vaakora-tts-self-test-{}.onnx", std::process::id()));
-    std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .and_then(|mut file| file.write_all(GRAPH))
-        .context("write the self-test graph")?;
-    let output = run_graph(&path);
-    let _ = std::fs::remove_file(&path);
-    check(&output?)?;
+        .context("create the self-test graph")?;
+    let _remove = RemoveOnDrop(&path);
+    file.write_all(GRAPH).context("write the self-test graph")?;
+    drop(file);
+    check(&run_graph(&path)?)?;
     Ok(format!("self-test: ok onnxruntime {}", ort::info()))
+}
+
+/// Removes the file this process created when dropped: on success, on an error and on a panic.
+struct RemoveOnDrop<'a>(&'a Path);
+impl Drop for RemoveOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
 }
 
 fn run_graph(path: &Path) -> Result<Vec<f32>> {
@@ -109,6 +117,21 @@ mod tests {
     #[test]
     fn fixture_matches_the_encoder() {
         assert_eq!(GRAPH, encode_graph());
+    }
+
+    /// Guards the removal on a failing path: a panic while the guard is alive removes the file.
+    #[test]
+    fn a_panic_removes_the_guarded_file() {
+        let scratch = std::path::PathBuf::from(std::env::var_os("HANDY_TTS_TEST_SCRATCH").unwrap());
+        std::fs::create_dir_all(&scratch).unwrap();
+        let path = scratch.join(format!("selftest-guard-{}.onnx", std::process::id()));
+        std::fs::write(&path, GRAPH).unwrap();
+        let unwound = std::panic::catch_unwind(|| {
+            let _remove = RemoveOnDrop(&path);
+            panic!("the run failed");
+        });
+        assert!(unwound.is_err());
+        assert!(!path.exists(), "the guarded file outlived the panic");
     }
 
     /// Guards the output comparison: only the input values, in order, pass.

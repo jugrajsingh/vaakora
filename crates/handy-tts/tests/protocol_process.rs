@@ -313,3 +313,25 @@ fn self_test_runs_the_built_in_graph() {
         "no runtime version in {stdout:?}"
     );
 }
+
+/// Guards the self-test's cleanup: a successful run leaves its graph file nowhere in `TMPDIR`.
+#[test]
+fn self_test_leaves_no_file_behind() {
+    let scratch = std::path::PathBuf::from(std::env::var_os("HANDY_TTS_TEST_SCRATCH").unwrap())
+        .join(format!("self-test-no-file-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_vaakora-tts"))
+        .arg("--self-test")
+        .env("TMPDIR", &scratch)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    let left: Vec<_> = std::fs::read_dir(&scratch)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    std::fs::remove_dir_all(&scratch).unwrap();
+    assert!(status.success());
+    assert!(left.is_empty(), "left in TMPDIR: {left:?}");
+}
