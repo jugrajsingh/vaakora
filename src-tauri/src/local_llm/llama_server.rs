@@ -480,9 +480,7 @@ impl LlamaServerBackend {
             // running binary so an AppImage finds its own copy.
             installed: crate::brand::install_dir().join("llm/llama-server"),
             data_dir: None,
-            runtime_dir: std::env::var_os("XDG_RUNTIME_DIR")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from),
+            runtime_dir: crate::runtime_dir::runtime_dir(),
             running: None,
             kill: Arc::new(ChildKillSwitch::new()),
             clock: Arc::new(Instant::now),
@@ -1053,6 +1051,21 @@ PY"#,
                 .count(),
             0,
             "socket directories must be removed after cleanup"
+        );
+    }
+
+    #[test]
+    fn private_socket_path_fits_macos_limit() {
+        // macOS: `sun_path` holds 104 bytes with the NUL, and the per-user
+        // temporary directory is this long.
+        let root = Path::new("/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T");
+        let path = root
+            .join(format!("hllm-{}", &random_api_key().unwrap()[..12]))
+            .join("s.sock");
+        assert!(
+            path.as_os_str().len() < 104,
+            "{} bytes",
+            path.as_os_str().len()
         );
     }
 

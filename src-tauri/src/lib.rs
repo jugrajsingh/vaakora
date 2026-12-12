@@ -31,6 +31,7 @@ pub mod portable;
 #[cfg(target_os = "linux")]
 mod primary_selection;
 pub mod process_supervisor;
+mod runtime_dir;
 mod secure_input;
 mod settings;
 mod shortcut;
