@@ -1788,7 +1788,7 @@ for line in sys.stdin:
         );
         for pid in &pids {
             assert!(
-                !Path::new(&format!("/proc/{pid}")).exists(),
+                crate::process_supervisor::process_gone(pid.parse().unwrap()),
                 "deadline must kill and reap every wedged worker"
             );
         }

@@ -789,7 +789,7 @@ for line in sys.stdin:
         child.wait().unwrap();
         assert!(control.child.lock().unwrap().is_none());
         control.kill();
-        assert!(!Path::new(&format!("/proc/{id}")).exists());
+        assert!(crate::process_supervisor::process_gone(id));
         backend.stop();
     }
     #[test]

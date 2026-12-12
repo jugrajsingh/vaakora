@@ -829,7 +829,7 @@ pub(crate) mod tests {
         assert!(killed, "SIGKILL must stop the child before normal unload");
         assert_eq!(backend.kill.pid.load(Ordering::SeqCst), 0);
         assert!(
-            !Path::new(&format!("/proc/{pid}")).exists(),
+            crate::process_supervisor::process_gone(pid as u32),
             "child must be reaped"
         );
     }
@@ -872,7 +872,7 @@ pub(crate) mod tests {
             "startup must publish the child PID"
         );
         assert!(matches!(result, Err(LocalLlmError::StartFailed(_))));
-        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+        assert!(crate::process_supervisor::process_gone(pid as u32));
     }
 
     #[test]
@@ -1520,7 +1520,7 @@ PY"#,
         assert!(t0.elapsed() < Duration::from_secs(4));
         let pid = std::fs::read_to_string(&pidfile).unwrap();
         assert!(
-            !Path::new(&format!("/proc/{}", pid.trim())).exists(),
+            crate::process_supervisor::process_gone(pid.trim().parse().unwrap()),
             "timed-out child must be gone"
         );
     }

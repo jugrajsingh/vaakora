@@ -85,3 +85,31 @@ pub fn stop_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// True when no process has this PID: `kill(pid, 0)` fails with `ESRCH`.
+/// A child that exited but was not reaped still has its PID, so this is
+/// false for it.
+#[cfg(all(test, unix))]
+pub(crate) fn process_gone(pid: u32) -> bool {
+    // SAFETY: signal 0 sends nothing; kill(2) only checks that the PID exists.
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    rc == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_gone_is_true_for_a_reaped_child() {
+        let mut child = Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(process_gone(pid));
+    }
+
+    #[test]
+    fn process_gone_is_false_for_a_live_process() {
+        assert!(!process_gone(std::process::id()));
+    }
+}
