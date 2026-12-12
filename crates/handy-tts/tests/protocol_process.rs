@@ -285,3 +285,31 @@ impl Drop for WorkerProcess {
         self.stop();
     }
 }
+
+/// Guards `--self-test`: the worker runs its built-in graph through ONNX Runtime with no model,
+/// device or stdin, and reports the runtime it ran on.
+#[test]
+fn self_test_runs_the_built_in_graph() {
+    let scratch = std::env::var_os("HANDY_TTS_TEST_SCRATCH").unwrap();
+    std::fs::create_dir_all(&scratch).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_vaakora-tts"))
+        .arg("--self-test")
+        .env("TMPDIR", &scratch)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "self-test failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let version = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("self-test: ok onnxruntime "))
+        .unwrap_or_else(|| panic!("no self-test line in {stdout:?}"));
+    assert!(
+        !version.trim().is_empty(),
+        "no runtime version in {stdout:?}"
+    );
+}

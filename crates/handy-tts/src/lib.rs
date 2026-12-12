@@ -12,6 +12,7 @@ mod paradee;
 mod phonon;
 mod pocket;
 pub mod runtime;
+pub mod selftest;
 mod supertonic;
 mod unigram;
 use anyhow::{Context, Result, bail};

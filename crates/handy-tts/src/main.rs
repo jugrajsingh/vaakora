@@ -44,6 +44,10 @@ fn check_vocabulary(path: Option<&Path>, out: &mut impl Write) -> Result<bool> {
 }
 
 fn main() -> Result<()> {
+    if std::env::args().skip(1).eq(["--self-test"]) {
+        println!("{}", handy_tts::selftest::run(&std::env::temp_dir())?);
+        return Ok(());
+    }
     if std::env::args().skip(1).eq(["--list-devices"]) {
         println!("{}", serde_json::to_string(&handy_tts::devices::list()?)?);
         return Ok(());
