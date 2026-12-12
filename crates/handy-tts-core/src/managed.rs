@@ -94,6 +94,14 @@ mod tests {
                 .is_some_and(|c| c.try_wait().is_ok_and(|status| status.is_none()))
         }
     }
+    /// True while a process has this PID, by `kill -0`.
+    fn pid_exists(pid: u32) -> bool {
+        Command::new("/bin/sh")
+            .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    }
     #[test]
     fn unload_and_idle_unload_kill_and_reap_a_real_child() {
         let mut m = Managed::new(Sleeper {
@@ -105,7 +113,7 @@ mod tests {
             m.ensure_started(MIN_AVAILABLE_BYTES, Duration::ZERO)
                 .unwrap();
             let pid = m.backend.child.as_ref().unwrap().id();
-            assert!(std::path::Path::new(&format!("/proc/{pid}")).exists());
+            assert!(pid_exists(pid));
             if manual {
                 m.unload();
             } else {
@@ -114,7 +122,7 @@ mod tests {
                     UnloadAfter::Idle(Duration::from_secs(60)),
                 );
             }
-            assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+            assert!(!pid_exists(pid));
             assert_eq!(m.lifecycle.state, State::Unloaded);
             assert!(m.backend.child.is_none());
         }

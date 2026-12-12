@@ -33,6 +33,15 @@ impl ProcessBackend for WorkerProcess {
     }
 }
 
+/// True while a process has this PID, by `kill -0`.
+fn pid_exists(pid: u32) -> bool {
+    Command::new("/bin/sh")
+        .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", &pid.to_string()])
+        .status()
+        .unwrap()
+        .success()
+}
+
 #[test]
 fn actual_worker_is_killed_and_reaped_on_explicit_and_idle_unload() {
     for manual in [true, false] {
@@ -52,7 +61,7 @@ fn actual_worker_is_killed_and_reaped_on_explicit_and_idle_unload() {
             );
         }
         assert_eq!(manager.lifecycle.state, State::Unloaded);
-        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        assert!(!pid_exists(pid));
         assert!(manager.backend.child.is_none());
     }
 }
