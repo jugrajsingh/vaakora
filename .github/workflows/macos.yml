@@ -64,6 +64,7 @@ jobs:
   build:
     needs: check
     runs-on: macos-26
+    # A job cancelled by this timeout saves no cache.
     timeout-minutes: 120
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -99,6 +100,9 @@ jobs:
           restore-keys: macos-build-aarch64-${{ hashFiles('Cargo.lock') }}-
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
+      # Tauri's build script needs the frontend dist to exist.
+      - name: Build frontend
+        run: bun run build
       - name: Build llama-server
         run: packaging/macos/llama-server.sh arm64 src-tauri/llm-bin
       - name: Build the read-aloud worker
@@ -108,7 +112,7 @@ jobs:
         run: |
           packaging/macos/sign.sh src-tauri/llm-bin/llama-server src-tauri/tts-bin/vaakora-tts
           ls -lR src-tauri/llm-bin src-tauri/tts-bin
-      # tauri build runs the frontend build itself. With CI=true, which every runner sets, it skips the Finder styling of the dmg.
+      # With CI=true, which every runner sets, tauri build skips the Finder styling of the dmg.
       - name: Build the app and the dmg
         run: bun run tauri build --target aarch64-apple-darwin --bundles app,dmg
       - name: List the bundles
@@ -116,6 +120,7 @@ jobs:
       - name: Smoke test the app and write SHA256SUMS
         run: packaging/macos/smoke.sh "$BUNDLE/macos/Vaakora.app" "$BUNDLE"/dmg/Vaakora_*_aarch64.dmg
       # Every test step runs even after an earlier failure, so one run reports them all.
+      # A step whose filter matches no test fails: each one requires a passing result line that counts at least one test.
       # This step exports HANDY_TTS_TEST_SCRATCH, tts-test under the runner's temp directory, to the steps after it.
       - name: Create the test scratch directory
         if: ${{ !cancelled() }}
@@ -124,34 +129,104 @@ jobs:
           echo "HANDY_TTS_TEST_SCRATCH=$RUNNER_TEMP/tts-test" >> "$GITHUB_ENV"
       - name: Test ipc
         if: ${{ !cancelled() }}
-        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin ipc::"
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p vaakora --lib --target aarch64-apple-darwin ipc:: 2>&1 | tee "$RUNNER_TEMP/t.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/t.log"; then
+            echo "refusing: no test ran for ipc::" >&2
+            exit 1
+          fi
       - name: Test client
         if: ${{ !cancelled() }}
-        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin client::"
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p vaakora --lib --target aarch64-apple-darwin client:: 2>&1 | tee "$RUNNER_TEMP/t.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/t.log"; then
+            echo "refusing: no test ran for client::" >&2
+            exit 1
+          fi
       - name: Test brand
         if: ${{ !cancelled() }}
-        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin brand::"
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p vaakora --lib --target aarch64-apple-darwin brand:: 2>&1 | tee "$RUNNER_TEMP/t.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/t.log"; then
+            echo "refusing: no test ran for brand::" >&2
+            exit 1
+          fi
       - name: Test process_supervisor
         if: ${{ !cancelled() }}
-        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin process_supervisor::"
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p vaakora --lib --target aarch64-apple-darwin process_supervisor:: 2>&1 | tee "$RUNNER_TEMP/t.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/t.log"; then
+            echo "refusing: no test ran for process_supervisor::" >&2
+            exit 1
+          fi
       - name: Test runtime_dir
         if: ${{ !cancelled() }}
-        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin runtime_dir::"
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p vaakora --lib --target aarch64-apple-darwin runtime_dir:: 2>&1 | tee "$RUNNER_TEMP/t.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/t.log"; then
+            echo "refusing: no test ran for runtime_dir::" >&2
+            exit 1
+          fi
       - name: Test local_llm
         if: ${{ !cancelled() }}
-        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin local_llm::"
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p vaakora --lib --target aarch64-apple-darwin local_llm:: 2>&1 | tee "$RUNNER_TEMP/t.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/t.log"; then
+            echo "refusing: no test ran for local_llm::" >&2
+            exit 1
+          fi
       - name: Test cli_client
         if: ${{ !cancelled() }}
-        run: cargo test -p vaakora --test cli_client --target aarch64-apple-darwin
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p vaakora --test cli_client --target aarch64-apple-darwin 2>&1 | tee "$RUNNER_TEMP/t.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/t.log"; then
+            echo "refusing: no test ran for cli_client" >&2
+            exit 1
+          fi
       - name: Test protocol_process
         if: ${{ !cancelled() }}
-        run: cargo test -p handy-tts --test protocol_process --target aarch64-apple-darwin
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p handy-tts --test protocol_process --target aarch64-apple-darwin 2>&1 | tee "$RUNNER_TEMP/t.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/t.log"; then
+            echo "refusing: no test ran for protocol_process" >&2
+            exit 1
+          fi
       - name: Test handy-tts-core memory
         if: ${{ !cancelled() }}
-        run: "cargo test -p handy-tts-core --target aarch64-apple-darwin memory::"
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p handy-tts-core --target aarch64-apple-darwin memory:: 2>&1 | tee "$RUNNER_TEMP/t.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/t.log"; then
+            echo "refusing: no test ran for memory::" >&2
+            exit 1
+          fi
       - name: Test handy-tts-core managed
         if: ${{ !cancelled() }}
-        run: cargo test -p handy-tts-core --target aarch64-apple-darwin managed
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p handy-tts-core --target aarch64-apple-darwin managed 2>&1 | tee "$RUNNER_TEMP/t.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/t.log"; then
+            echo "refusing: no test ran for managed" >&2
+            exit 1
+          fi
       # No `if`: the dmg is uploaded only when the build, the smoke test and every test passed.
       - name: Upload the dmg
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

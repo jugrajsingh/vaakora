@@ -49,6 +49,13 @@ if [[ ! -f "$dmg" ]]; then
 fi
 # Listed before any check, so a missing or misplaced file shows in the log.
 run ls -lR "$contents/MacOS" "$contents/Helpers" "$contents/Resources/notices"
+# The licences of what the worker links statically, by the names tts-worker.sh writes.
+for notice in INDIC-TINY-TTS-CODE-LICENSE ONNXRUNTIME-LICENSE ONNXRUNTIME-ThirdPartyNotices.txt; do
+  if [[ ! -f "$contents/Resources/notices/$notice" ]]; then
+    echo "refusing: the app holds no Resources/notices/$notice" >&2
+    exit 1
+  fi
+done
 for program in "$main" "$llama" "$tts"; do
   if [[ ! -f "$program" || ! -x "$program" ]]; then
     echo "refusing: $program is not an executable file" >&2
