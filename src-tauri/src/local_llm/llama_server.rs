@@ -6,6 +6,8 @@ use super::registry::ModelEntry;
 use super::LocalLlmError;
 #[cfg(target_os = "linux")]
 use crate::process_supervisor::set_parent_death_signal;
+#[cfg(unix)]
+use crate::process_supervisor::OrphanWatcher;
 pub use crate::process_supervisor::{spawn_from_supervisor, stop_child};
 use log::{info, warn};
 use std::ffi::OsString;
@@ -93,6 +95,26 @@ fn build_command(binary: &Path, opts: &BackendOpts, socket: &Path, api_key: &str
     #[cfg(target_os = "linux")]
     set_parent_death_signal(&mut cmd);
     cmd
+}
+
+/// A watcher that kills `child` if the app dies without stopping it, for
+/// systems where `set_parent_death_signal` does not exist.
+#[cfg(unix)]
+fn orphan_watcher_for(
+    child: &Child,
+    binary: &Path,
+    has_parent_death_signal: bool,
+) -> Option<OrphanWatcher> {
+    if has_parent_death_signal {
+        return None;
+    }
+    match OrphanWatcher::spawn(child.id(), &binary_file_name(binary)) {
+        Ok(watcher) => Some(watcher),
+        Err(e) => {
+            warn!("local-llm: llama-server would outlive a crash of the app: {e}");
+            None
+        }
+    }
 }
 
 struct PrivateSocket {
@@ -359,7 +381,7 @@ impl ChildKillSwitch {
     }
 
     fn signal_locked(&self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             let pid = self.pid.load(Ordering::SeqCst);
             if pid != 0 {
@@ -412,6 +434,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct Running {
     child: Child,
+    #[cfg(unix)]
+    orphan_watcher: Option<OrphanWatcher>,
     http_authority: String,
     _socket: Arc<PrivateSocket>,
     api_key: String,
@@ -551,7 +575,9 @@ impl LlamaServerBackend {
                 )))
             }
         };
-        match wait_healthy_inner(
+        #[cfg(unix)]
+        let mut orphan_watcher = orphan_watcher_for(&child, binary, cfg!(target_os = "linux"));
+        let health = wait_healthy_inner(
             &client,
             &self.http_authority,
             &mut child,
@@ -559,9 +585,17 @@ impl LlamaServerBackend {
             &opts.cancel,
             Some(&self.kill),
             &*self.clock,
-        ) {
+        );
+        #[cfg(unix)]
+        if health.is_err() {
+            // The watcher goes before the child is stopped.
+            orphan_watcher = None;
+        }
+        match health {
             Ok(()) => StartOutcome::Ready(Running {
                 child,
+                #[cfg(unix)]
+                orphan_watcher,
                 http_authority: self.http_authority.clone(),
                 _socket: socket,
                 api_key,
@@ -659,6 +693,9 @@ impl TextModelBackend for LlamaServerBackend {
 
     fn unload(&mut self) {
         if let Some(mut running) = self.running.take() {
+            // The watcher goes first, so it never sees the child's PID freed.
+            #[cfg(unix)]
+            drop(running.orphan_watcher.take());
             self.kill.stop(&mut running.child);
             info!("local-llm: llama-server stopped");
         }
@@ -806,6 +843,7 @@ pub(crate) mod tests {
         let published_pid = backend.kill.pid.load(Ordering::SeqCst);
         backend.running = Some(Running {
             child,
+            orphan_watcher: None,
             http_authority: LOCAL_AUTHORITY.into(),
             api_key: String::new(),
             model_path: dir.path().join("m.gguf"),
@@ -1098,6 +1136,7 @@ PY"#,
         let socket = Arc::new(PrivateSocket::create(&backend.socket_root().unwrap()).unwrap());
         backend.running = Some(Running {
             child,
+            orphan_watcher: None,
             http_authority: LOCAL_AUTHORITY.into(),
             client: socket_client(&socket.path).unwrap(),
             _socket: socket,
@@ -1394,6 +1433,18 @@ PY"#,
             Err(LocalLlmError::BadOutput(_))
         ));
         server.join().unwrap();
+    }
+
+    /// Guards the choice between the parent-death signal and the watcher.
+    #[test]
+    fn orphan_watcher_is_attached_only_without_a_parent_death_signal() {
+        let mut child = sleeper();
+        let binary = Path::new("/somewhere/sleep");
+        let with_signal = orphan_watcher_for(&child, binary, true);
+        let without_signal = orphan_watcher_for(&child, binary, false);
+        stop_child(&mut child);
+        assert!(with_signal.is_none());
+        assert!(without_signal.is_some());
     }
 
     #[test]

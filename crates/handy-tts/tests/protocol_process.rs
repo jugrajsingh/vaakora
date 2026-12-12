@@ -66,6 +66,31 @@ fn actual_worker_is_killed_and_reaped_on_explicit_and_idle_unload() {
     }
 }
 
+/// The app's death closes the worker's stdin; the worker must not outlive it.
+#[test]
+fn worker_exits_when_stdin_closes() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vaakora-tts"))
+        .args(["--model", "pocket-en"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    drop(child.stdin.take());
+    let (exited_tx, exited_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = exited_tx.send(child.wait());
+    });
+    let exited = exited_rx.recv_timeout(Duration::from_secs(5));
+    if exited.is_err() {
+        let _ = Command::new("/bin/sh")
+            .args(["-c", "kill -KILL \"$1\"", "sh", &pid.to_string()])
+            .status();
+    }
+    assert!(exited.unwrap().unwrap().success());
+}
+
 #[test]
 fn oversized_npu_chunk_synthesizes_every_word_with_static_token_and_frame_caps() {
     use handy_tts::runtime::{self, SynthEngine};
