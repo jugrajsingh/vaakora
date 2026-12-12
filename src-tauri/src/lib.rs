@@ -8,7 +8,7 @@ mod brand;
 mod catalog;
 mod chinese_script;
 pub mod cli;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod client;
 mod clipboard;
 mod commands;
@@ -16,7 +16,7 @@ mod data_import;
 pub mod engine_supervisor;
 mod helpers;
 mod input;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod ipc;
 mod language_detection;
 mod languages;
@@ -1307,7 +1307,7 @@ pub fn run(cli_args: CliArgs) {
             // The control socket needs the coordinator and the core managers. It
             // starts here, after the headless return above, so a headless run never
             // takes the socket.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             ipc::start(ipc::methods::AppMethods::new(app_handle.clone()));
 
             // Secure Input monitor (macOS): detects stuck secure input that

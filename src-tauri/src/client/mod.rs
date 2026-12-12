@@ -27,6 +27,16 @@ pub(crate) const EXIT_UNREACHABLE: i32 = 3;
 pub(crate) const EXIT_BUSY: i32 = 4;
 pub(crate) const EXIT_SETUP: i32 = 5;
 
+/// What to say when there is no directory to look for the socket in. Linux names the variable
+/// that gives it; elsewhere (macOS) the system gives it and no variable does.
+const fn no_runtime_dir_message(linux: bool) -> &'static str {
+    if linux {
+        "XDG_RUNTIME_DIR is not set; set VAAKORA_SOCKET to the socket path."
+    } else {
+        "the per-user temporary directory could not be found; set VAAKORA_SOCKET to the socket path."
+    }
+}
+
 /// Runs `command` against the app on the real stdin, stdout and stderr; returns the exit code.
 pub fn run(command: Command) -> i32 {
     let stdin = std::io::stdin();
@@ -125,7 +135,7 @@ pub(crate) fn run_with_home(
             return fail(
                 err,
                 EXIT_UNREACHABLE,
-                "XDG_RUNTIME_DIR is not set; set VAAKORA_SOCKET to the socket path.",
+                no_runtime_dir_message(cfg!(target_os = "linux")),
             )
         }
         Err(SocketPathError::TooLong) => {
@@ -569,6 +579,19 @@ mod tests {
         assert!(ran.err.contains("not running"), "{}", ran.err);
     }
 
+    #[test]
+    fn no_runtime_dir_message_names_the_variable_only_on_linux() {
+        assert_eq!(
+            no_runtime_dir_message(true),
+            "XDG_RUNTIME_DIR is not set; set VAAKORA_SOCKET to the socket path."
+        );
+        assert_eq!(
+            no_runtime_dir_message(false),
+            "the per-user temporary directory could not be found; set VAAKORA_SOCKET to the socket path."
+        );
+    }
+
+    #[cfg(target_os = "linux")] // pins the Linux text; the test above covers both
     #[test]
     fn no_runtime_dir_exits_3() {
         let ran = run_on(

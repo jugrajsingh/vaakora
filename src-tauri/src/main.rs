@@ -40,7 +40,7 @@ fn main() {
     // `vaakora read|pause|...` talks to the running app and exits here, before
     // the single-instance plugin, GTK or the log plugin start, so it works
     // without a display and never starts a second app.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(command) = cli_args.command.take() {
         std::process::exit(vaakora_app_lib::client::run(command));
     }

@@ -43,13 +43,24 @@ pub(crate) struct Skill {
     pub files: &'static [SkillFile],
 }
 
+/// The `vaakora-read` skill for `agent`. Its text names the folder for a temporary file, which
+/// is `$XDG_RUNTIME_DIR` on Linux and `$TMPDIR` on macOS; the two texts differ in nothing else.
+const fn skill_text(macos: bool, agent: Agent) -> &'static str {
+    match (macos, agent) {
+        (false, Agent::Claude) => include_str!("skills/claude/vaakora-read/SKILL.md"),
+        (false, Agent::Codex) => include_str!("skills/codex/vaakora-read/SKILL.md"),
+        (true, Agent::Claude) => include_str!("skills/claude/vaakora-read/SKILL.macos.md"),
+        (true, Agent::Codex) => include_str!("skills/codex/vaakora-read/SKILL.macos.md"),
+    }
+}
+
 pub(crate) const SKILLS: &[Skill] = &[
     Skill {
         agent: Agent::Claude,
         name: "vaakora-read",
         files: &[SkillFile {
             relative: "SKILL.md",
-            contents: include_str!("skills/claude/vaakora-read/SKILL.md"),
+            contents: skill_text(cfg!(target_os = "macos"), Agent::Claude),
         }],
     },
     Skill {
@@ -66,7 +77,7 @@ pub(crate) const SKILLS: &[Skill] = &[
         files: &[
             SkillFile {
                 relative: "SKILL.md",
-                contents: include_str!("skills/codex/vaakora-read/SKILL.md"),
+                contents: skill_text(cfg!(target_os = "macos"), Agent::Codex),
             },
             SkillFile {
                 relative: "agents/openai.yaml",
@@ -1348,9 +1359,30 @@ mod tests {
     }
 
     #[test]
+    fn macos_skill_names_tmpdir_and_linux_skill_is_unchanged() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let (linux, macos) = (skill_text(false, agent), skill_text(true, agent));
+            assert!(linux.contains("the folder that `$XDG_RUNTIME_DIR` names"));
+            assert!(!linux.contains("TMPDIR"), "{agent:?}");
+            assert!(macos.contains("the folder that `$TMPDIR` names"));
+            assert!(!macos.contains("XDG_RUNTIME_DIR"), "{agent:?}");
+            assert_eq!(
+                macos,
+                linux.replace("`$XDG_RUNTIME_DIR`", "`$TMPDIR`"),
+                "{agent:?}: only the folder's name differs"
+            );
+            assert_eq!(
+                file(agent, "vaakora-read", "SKILL.md"),
+                skill_text(cfg!(target_os = "macos"), agent),
+                "{agent:?}: the installed skill is this system's"
+            );
+        }
+    }
+
+    #[test]
     fn read_skills_write_conversation_text_to_a_file_outside_any_repository() {
         for agent in [Agent::Claude, Agent::Codex] {
-            let text = file(agent, "vaakora-read", "SKILL.md");
+            let text = skill_text(false, agent);
             assert!(text.contains("`$XDG_RUNTIME_DIR`"), "{agent:?}");
             assert!(
                 text.contains("(never inside a repository or the working directory)"),
