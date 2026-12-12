@@ -42,7 +42,11 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "files": {},
+      "files": {
+        "Helpers/llm/llama-server": "llm-bin/llama-server",
+        "Helpers/tts/vaakora-tts": "tts-bin/vaakora-tts",
+        "Resources/notices": "tts-bin/notices"
+      },
       "hardenedRuntime": true,
       "minimumSystemVersion": "10.15",
       "signingIdentity": "-",

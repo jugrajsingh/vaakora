@@ -9,7 +9,7 @@ concurrency:
   group: macos-${{ github.ref }}
   cancel-in-progress: true
 env:
-  # The bun version of the Linux dev image.
+  # The bun version the Linux dev image pins: ARG BUN_VERSION in packaging/Containerfile.jammy.
   BUN_VERSION: 1.4.5
 jobs:
   check:
@@ -39,7 +39,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: macos-check-aarch64-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          key: macos-check-aarch64-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: macos-check-aarch64-${{ hashFiles('Cargo.lock') }}-
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
@@ -60,4 +60,115 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: macos-check-aarch64-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          key: macos-check-aarch64-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+  build:
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # The cmake that macOS runners ship rejects the older policy versions some vendored CMake projects ask for.
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      BUNDLE: target/aarch64-apple-darwin/release/bundle
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: { persist-credentials: false }
+      - name: Print the macOS, Xcode and cmake versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          cmake --version
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+          rustup default stable
+          rustc -V
+          cargo -V
+      - name: Install bun
+        run: |
+          npm install -g "bun@${BUN_VERSION}"
+          bun --version
+      - name: Restore the cargo cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-build-aarch64-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: macos-build-aarch64-${{ hashFiles('Cargo.lock') }}-
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+      - name: Build llama-server
+        run: packaging/macos/llama-server.sh arm64 src-tauri/llm-bin
+      - name: Build the read-aloud worker
+        run: packaging/macos/tts-worker.sh aarch64-apple-darwin src-tauri/tts-bin
+      # Tauri copies the helpers into the app without signing them, so they are signed here, before it seals the app.
+      - name: Sign the helpers
+        run: |
+          packaging/macos/sign.sh src-tauri/llm-bin/llama-server src-tauri/tts-bin/vaakora-tts
+          ls -lR src-tauri/llm-bin src-tauri/tts-bin
+      # tauri build runs the frontend build itself. With CI=true, which every runner sets, it skips the Finder styling of the dmg.
+      - name: Build the app and the dmg
+        run: bun run tauri build --target aarch64-apple-darwin --bundles app,dmg
+      - name: List the bundles
+        run: ls -l "$BUNDLE" "$BUNDLE/macos" "$BUNDLE/dmg"
+      - name: Smoke test the app and write SHA256SUMS
+        run: packaging/macos/smoke.sh "$BUNDLE/macos/Vaakora.app" "$BUNDLE"/dmg/Vaakora_*_aarch64.dmg
+      # Every test step runs even after an earlier failure, so one run reports them all.
+      # This step exports HANDY_TTS_TEST_SCRATCH, tts-test under the runner's temp directory, to the steps after it.
+      - name: Create the test scratch directory
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/tts-test"
+          echo "HANDY_TTS_TEST_SCRATCH=$RUNNER_TEMP/tts-test" >> "$GITHUB_ENV"
+      - name: Test ipc
+        if: ${{ !cancelled() }}
+        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin ipc::"
+      - name: Test client
+        if: ${{ !cancelled() }}
+        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin client::"
+      - name: Test brand
+        if: ${{ !cancelled() }}
+        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin brand::"
+      - name: Test process_supervisor
+        if: ${{ !cancelled() }}
+        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin process_supervisor::"
+      - name: Test runtime_dir
+        if: ${{ !cancelled() }}
+        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin runtime_dir::"
+      - name: Test local_llm
+        if: ${{ !cancelled() }}
+        run: "cargo test -p vaakora --lib --target aarch64-apple-darwin local_llm::"
+      - name: Test cli_client
+        if: ${{ !cancelled() }}
+        run: cargo test -p vaakora --test cli_client --target aarch64-apple-darwin
+      - name: Test protocol_process
+        if: ${{ !cancelled() }}
+        run: cargo test -p handy-tts --test protocol_process --target aarch64-apple-darwin
+      - name: Test handy-tts-core memory
+        if: ${{ !cancelled() }}
+        run: "cargo test -p handy-tts-core --target aarch64-apple-darwin memory::"
+      - name: Test handy-tts-core managed
+        if: ${{ !cancelled() }}
+        run: cargo test -p handy-tts-core --target aarch64-apple-darwin managed
+      # No `if`: the dmg is uploaded only when the build, the smoke test and every test passed.
+      - name: Upload the dmg
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vaakora-macos-arm64
+          path: |
+            ${{ env.BUNDLE }}/dmg/Vaakora_*_aarch64.dmg
+            ${{ env.BUNDLE }}/dmg/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      # Saved after a failed run too, so the next run starts from what did compile.
+      - name: Save the cargo cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-build-aarch64-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
