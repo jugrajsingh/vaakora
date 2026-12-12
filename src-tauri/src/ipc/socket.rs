@@ -186,25 +186,28 @@ fn bind_owner_only(path: &Path) -> io::Result<UnixListener> {
     Ok(UnixListener::from(fd))
 }
 
-/// `bind(2)` where the socket file's mode comes from the umask alone (macOS
-/// has no `SOCK_CLOEXEC` and its `fchmod` does not set a socket file's mode).
+/// `bind(2)`, then the socket file's mode set to 0600 (macOS has no
+/// `SOCK_CLOEXEC` and its `fchmod` does not set a socket file's mode).
 #[cfg(not(target_os = "linux"))]
 fn bind_owner_only(path: &Path) -> io::Result<UnixListener> {
-    bind_with_umask(path)
+    bind_then_restrict(path)
 }
 
-/// Binds with the umask set to 0177 for the one `bind(2)` call, so the socket
-/// file is 0600 from the moment it exists, then checks that it is and fails
-/// closed otherwise.
+/// Binds, sets the socket file's mode to 0600, then checks that it is 0600
+/// and fails closed otherwise.
+///
+/// Between the bind and the chmod the file has the mode the umask gives it.
+/// Nobody else can reach it then: [`bind`] has already checked that the
+/// directory is this user's and closed to group and others.
 #[cfg(any(test, not(target_os = "linux")))]
-fn bind_with_umask(path: &Path) -> io::Result<UnixListener> {
-    bind_under_umask(path, 0o177)
+fn bind_then_restrict(path: &Path) -> io::Result<UnixListener> {
+    bind_then_chmod(path, 0o600)
 }
 
-/// [`bind_with_umask`] with the umask given; any that leaves the socket file
-/// other than 0600 is refused.
+/// [`bind_then_restrict`] with the mode given; any but 0600 is refused.
 #[cfg(any(test, not(target_os = "linux")))]
-fn bind_under_umask(path: &Path, mask: libc::mode_t) -> io::Result<UnixListener> {
+fn bind_then_chmod(path: &Path, mode: u32) -> io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
     // SAFETY: sockaddr_un is plain old data; all zeroes is a valid value.
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     let bytes = path.as_os_str().as_bytes();
@@ -223,34 +226,25 @@ fn bind_under_umask(path: &Path, mask: libc::mode_t) -> io::Result<UnixListener>
     }
     // SAFETY: `raw` is a fresh descriptor that nothing else owns.
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    // SAFETY: `fd` is a valid open descriptor.
-    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // The umask belongs to the whole process: a file another thread creates
-    // while it is changed gets at most mode 0600 as well. The change therefore
-    // spans only the one bind(2) call, and the previous value is put back
-    // whether the call succeeds or fails.
     // SAFETY: `fd` is a valid open descriptor and `addr` a filled-in address
-    // of the size given; umask cannot fail.
-    let bound = unsafe {
-        let previous = libc::umask(mask);
-        let rc = libc::bind(
+    // of the size given.
+    unsafe {
+        if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if libc::bind(
             fd.as_raw_fd(),
             (&addr as *const libc::sockaddr_un).cast::<libc::sockaddr>(),
             std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
-        );
-        let error = io::Error::last_os_error();
-        libc::umask(previous);
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(error)
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
         }
-    };
-    bound?;
-    let mode = fs::symlink_metadata(path).map(|meta| meta.mode() & 0o777);
-    if !matches!(mode, Ok(0o600)) {
+    }
+    let restricted = fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .and_then(|()| fs::symlink_metadata(path))
+        .map(|meta| meta.mode() & 0o777);
+    if !matches!(restricted, Ok(0o600)) {
         // The file is the one just bound here; do not leave it open to others.
         let _ = fs::remove_file(path);
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
@@ -404,96 +398,43 @@ mod tests {
         );
     }
 
-    /// Runs `body` as the only test of a child test process. `bind_with_umask`
-    /// changes the umask of the whole process for a moment; alone in a process
-    /// it cannot change the mode of a file another test is creating, and no
-    /// other test can change the umask this one reads.
-    fn alone(test: &str, body: impl FnOnce()) {
-        const CHILD: &str = "VAAKORA_TEST_ALONE";
-        if std::env::var_os(CHILD).is_some() {
-            return body();
-        }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--test-threads=1"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&child.stdout);
-        assert!(
-            child.status.success() && stdout.contains("1 passed"),
-            "{test} failed alone:\n{stdout}\n{}",
-            String::from_utf8_lossy(&child.stderr)
-        );
-    }
+    #[test]
+    fn bind_then_restrict_creates_an_owner_only_socket() {
+        let dir = private_dir();
+        let path = dir.path().join("vaakora.sock");
+        let listener = bind_then_restrict(&path).unwrap();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert!(meta.file_type().is_socket());
+        // Without the chmod the umask alone decides (0755 under the usual 022).
+        assert_eq!(meta.mode() & 0o777, 0o600);
 
-    /// Sets the process umask and returns the one it replaced.
-    fn swap_umask(mask: libc::mode_t) -> libc::mode_t {
-        // SAFETY: umask has no preconditions and cannot fail.
-        unsafe { libc::umask(mask) }
+        let mut client = UnixStream::connect(&path).unwrap();
+        client.write_all(b"x").unwrap();
+        let (mut accepted, _) = listener.accept().unwrap();
+        let mut byte = [0u8; 1];
+        accepted.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"x");
     }
 
     #[test]
-    fn bind_with_umask_creates_an_owner_only_socket() {
-        alone(
-            "ipc::socket::tests::bind_with_umask_creates_an_owner_only_socket",
-            || {
-                let dir = private_dir();
-                let path = dir.path().join("vaakora.sock");
-                // A umask that alone would leave the socket open to the group (0750).
-                let before = swap_umask(0o027);
-                let listener = bind_with_umask(&path).unwrap();
-                assert_eq!(swap_umask(0o027), 0o027, "the umask is put back");
-                let meta = fs::symlink_metadata(&path).unwrap();
-                assert!(meta.file_type().is_socket());
-                assert_eq!(meta.mode() & 0o777, 0o600);
-
-                let mut client = UnixStream::connect(&path).unwrap();
-                client.write_all(b"x").unwrap();
-                let (mut accepted, _) = listener.accept().unwrap();
-                let mut byte = [0u8; 1];
-                accepted.read_exact(&mut byte).unwrap();
-                assert_eq!(&byte, b"x");
-
-                // A bind that fails puts the umask back too.
-                let missing = dir.path().join("no-such-folder/vaakora.sock");
-                assert_eq!(
-                    bind_with_umask(&missing).unwrap_err().kind(),
-                    io::ErrorKind::NotFound
-                );
-                assert_eq!(swap_umask(before), 0o027, "the umask is put back on error");
-            },
+    fn bind_refuses_a_socket_left_open_to_others() {
+        let dir = private_dir();
+        let path = dir.path().join("vaakora.sock");
+        assert_eq!(
+            bind_then_chmod(&path, 0o640).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
         );
+        assert!(fs::symlink_metadata(&path).is_err(), "no socket is left");
     }
 
     #[test]
-    fn bind_refuses_a_socket_the_umask_left_open() {
-        alone(
-            "ipc::socket::tests::bind_refuses_a_socket_the_umask_left_open",
-            || {
-                let dir = private_dir();
-                let path = dir.path().join("vaakora.sock");
-                assert_eq!(
-                    bind_under_umask(&path, 0o027).unwrap_err().kind(),
-                    io::ErrorKind::PermissionDenied
-                );
-                assert!(fs::symlink_metadata(&path).is_err(), "no socket is left");
-            },
-        );
-    }
-
-    #[test]
-    fn bind_with_umask_sets_close_on_exec() {
-        alone(
-            "ipc::socket::tests::bind_with_umask_sets_close_on_exec",
-            || {
-                let dir = private_dir();
-                let listener = bind_with_umask(&dir.path().join("vaakora.sock")).unwrap();
-                // SAFETY: the listener's descriptor is open.
-                let flags = unsafe { libc::fcntl(listener.as_raw_fd(), libc::F_GETFD) };
-                assert!(flags >= 0, "{}", io::Error::last_os_error());
-                assert_ne!(flags & libc::FD_CLOEXEC, 0, "flags {flags:#x}");
-            },
-        );
+    fn bind_then_restrict_sets_close_on_exec() {
+        let dir = private_dir();
+        let listener = bind_then_restrict(&dir.path().join("vaakora.sock")).unwrap();
+        // SAFETY: the listener's descriptor is open.
+        let flags = unsafe { libc::fcntl(listener.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0, "{}", io::Error::last_os_error());
+        assert_ne!(flags & libc::FD_CLOEXEC, 0, "flags {flags:#x}");
     }
 
     #[test]
