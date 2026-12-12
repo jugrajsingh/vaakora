@@ -29,6 +29,9 @@ for tool in git cmake otool lipo; do
   fi
 done
 
+# cmake and the compilers it runs both read this, so every object shares one floor.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="${RUNNER_TEMP:-$(dirname "$HERE")/.work}"
 LLAMA_TAG=b11260
@@ -52,7 +55,7 @@ cmake -S "$LLAMA_SRC" -B "$LLAMA_BUILD" -DCMAKE_BUILD_TYPE=Release \
   -DGGML_VULKAN=OFF -DLLAMA_OPENSSL=OFF \
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
   -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
-  -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+  -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
   "${arch_flags[@]}"
 cmake --build "$LLAMA_BUILD" --target llama-server -j "$(sysctl -n hw.ncpu)"
 
